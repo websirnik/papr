@@ -80,6 +80,23 @@ pub struct IconLink {
     pub mime: Option<String>,
 }
 
+/// Whether `url` points at Google's favicon service (`google.com/s2/favicons`,
+/// or the `gstatic.com/faviconV2` address it redirects to).
+///
+/// Papr never stores or fetches these: the address carries the feed's domain,
+/// so every load tells Google which sites the user reads, and from which IP.
+/// Icons come only from the feed's own site.
+pub fn is_google_favicon_service(url: &str) -> bool {
+    let Ok(u) = Url::parse(url.trim()) else {
+        return false;
+    };
+    let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = u.path().to_ascii_lowercase();
+    let google = host.split('.').any(|label| label == "google");
+    (google && path.starts_with("/s2/"))
+        || ((host == "gstatic.com" || host.ends_with(".gstatic.com")) && path.contains("favicon"))
+}
+
 /// The page whose HTML names the feed's icon, or `None` when neither the site
 /// link nor the feed URL is a web address.
 pub fn icon_page(site_url: Option<&str>, feed_url: &str) -> Option<Url> {
@@ -137,7 +154,7 @@ pub fn icon_links(html: &str, page_url: &Url) -> Vec<IconLink> {
         };
         let href = el.attr("href").unwrap_or_default().trim();
         let Ok(url) = base.join(href) else { continue };
-        if !matches!(url.scheme(), "http" | "https") {
+        if !matches!(url.scheme(), "http" | "https") || is_google_favicon_service(url.as_str()) {
             continue;
         }
         let sizes_attr = el.attr("sizes").unwrap_or_default().to_ascii_lowercase();
@@ -497,6 +514,38 @@ mod tests {
         assert_eq!(links[3].kind, LinkKind::Mask);
         assert!(links[4].any_size);
         assert_eq!(links[4].mime.as_deref(), Some("image/svg+xml"));
+    }
+
+    #[test]
+    fn google_favicon_service_addresses_are_recognised() {
+        for url in [
+            "https://www.google.com/s2/favicons?domain=example.com&sz=64",
+            "http://google.com/s2/favicons?domain=example.com",
+            "https://www.google.co.uk/s2/favicons?domain=example.com",
+            "https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com",
+        ] {
+            assert!(is_google_favicon_service(url), "{url}");
+        }
+        for url in [
+            "https://example.com/favicon.ico",
+            "https://www.google.com/favicon.ico",
+            "https://blog.google/static/favicon.png",
+            "https://notgoogle.com/s2/favicons",
+            "not a url",
+        ] {
+            assert!(!is_google_favicon_service(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn icon_links_never_offers_a_google_favicon_service_address() {
+        let page = Url::parse("https://example.com/").unwrap();
+        let html = r#"<head>
+            <link rel=icon href="https://www.google.com/s2/favicons?domain=example.com">
+            <link rel=icon href="/own.png">
+        </head>"#;
+        let urls: Vec<String> = icon_links(html, &page).into_iter().map(|l| l.url).collect();
+        assert_eq!(urls, ["https://example.com/own.png"]);
     }
 
     #[test]

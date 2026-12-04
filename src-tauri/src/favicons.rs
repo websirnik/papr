@@ -106,7 +106,11 @@ pub async fn run_once<R: Runtime>(app: &AppHandle<R>) -> usize {
         .into_iter()
         .map(|job| {
             let lookup = if job.custom {
-                Lookup::Custom(job.favicon_url)
+                // Never fetched from Google's favicon service, even if set.
+                Lookup::Custom(
+                    job.favicon_url
+                        .filter(|u| !favicon::is_google_favicon_service(u)),
+                )
             } else {
                 let page = favicon::icon_page(job.site_url.as_deref(), &job.feed_url);
                 pages.extend(page.clone());

@@ -345,8 +345,44 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     conn.pragma_update(None, "busy_timeout", 5000)?;
     MIGRATIONS.to_latest(&mut conn)?;
     ensure_fork_columns(&conn)?;
+    clear_google_favicons(&conn)?;
     register_functions(&conn)?;
     Ok(conn)
+}
+
+/// Remove every feed icon address that points at Google's favicon service
+/// (`google.com/s2/favicons`, which upstream's subscribe flow and earlier
+/// builds of this fork stored as a fallback), together with anything stored
+/// from it, and queue those feeds for an icon lookup on their own site. The
+/// feed then shows the site's icon once found, or its letter tile.
+///
+/// Runs on every open, so a database that upstream wrote to in the meantime is
+/// cleaned up too. Applies to `custom_favicon` feeds as well: such an address
+/// is never a usable icon, since loading it reports the domain to Google. The
+/// custom flag itself is left as it is. Returns how many feeds were changed.
+pub fn clear_google_favicons(conn: &Connection) -> AppResult<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT id, favicon_url FROM feeds
+         WHERE favicon_url LIKE '%google%' OR favicon_url LIKE '%gstatic%'",
+    )?;
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(Result::ok)
+        .filter(|(_, url)| crate::favicon::is_google_favicon_service(url))
+        .map(|(id, _)| id)
+        .collect();
+    for id in &ids {
+        conn.execute(
+            "UPDATE feeds SET favicon_url = NULL, fork_favicon = NULL,
+                    fork_favicon_type = NULL, fork_favicon_checked_at = NULL
+             WHERE id = ?1",
+            params![id],
+        )?;
+    }
+    if !ids.is_empty() {
+        log::info!("cleared {} Google favicon-service address(es)", ids.len());
+    }
+    Ok(ids.len())
 }
 
 /// Fork-local, purely additive columns, applied *outside* the versioned
@@ -2799,6 +2835,47 @@ mod tests {
         // `mark_feed_icon_checked` never touches a feed that has its icon.
         mark_feed_icon_checked(&conn, a, 2_000_000).unwrap();
         assert_eq!(feed_icon_versions(&conn).unwrap()[&a], 1_000_000);
+    }
+
+    #[test]
+    fn google_favicon_addresses_are_cleared_and_requeued() {
+        let (conn, _) = test_db();
+        let s2 = "https://www.google.com/s2/favicons?domain=s2.example&sz=64";
+        let mk = |url: &str, title: &str| {
+            insert_feed(&conn, url, Some("https://site.example/"), title, None, SourceType::Rss, None).unwrap()
+        };
+        let plain = mk("https://s2.example/rss", "Added by the old subscribe flow");
+        let checked = mk("https://s2b.example/rss", "Looked up recently, still on Google");
+        let custom = mk("https://s2c.example/rss", "Custom flag on a Google address");
+        let own = mk("https://own.example/rss", "Own icon");
+        let set = |id: i64, url: &str, custom: i64| {
+            conn.execute(
+                "UPDATE feeds SET favicon_url = ?2, custom_favicon = ?3 WHERE id = ?1",
+                params![id, url, custom],
+            )
+            .unwrap();
+        };
+        set(plain, s2, 0);
+        set(checked, s2, 0);
+        mark_feed_icon_checked(&conn, checked, 1_000).unwrap();
+        set(custom, s2, 1);
+        assert!(store_feed_icon(&conn, own, "https://own.example/favicon.ico", "image/x-icon", b"ICO", 1_000).unwrap());
+
+        assert_eq!(clear_google_favicons(&conn).unwrap(), 3);
+        let fav = |id: i64| -> Option<String> {
+            conn.query_row("SELECT favicon_url FROM feeds WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!([fav(plain), fav(checked), fav(custom)], [None, None, None]);
+        assert_eq!(fav(own).as_deref(), Some("https://own.example/favicon.ico"));
+        assert_eq!(feed_icon(&conn, own).unwrap().map(|(m, _)| m).as_deref(), Some("image/x-icon"));
+        // All three are due for a lookup now, the recently checked one too.
+        let due: Vec<i64> = feeds_needing_icons(&conn, 1_001, 7 * 24 * 3600).unwrap().iter().map(|j| j.id).collect();
+        assert!([plain, checked, custom].iter().all(|id| due.contains(id)));
+        assert!(!due.contains(&own));
+        // The custom flag is left alone; a second pass finds nothing to do.
+        let flag: i64 = conn.query_row("SELECT custom_favicon FROM feeds WHERE id = ?1", [custom], |r| r.get(0)).unwrap();
+        assert_eq!(flag, 1);
+        assert_eq!(clear_google_favicons(&conn).unwrap(), 0);
     }
 
     #[test]
