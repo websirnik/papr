@@ -435,4 +435,154 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    /// A real thread: HN item 50745275 ("Workers' share of economic pie has
+    /// slid to less than 50%"), 349 comments up to 13 levels deep, with a
+    /// flagged comment kept over its replies (3, 8 in all), as Algolia and Firebase
+    /// answered on 2026-12-04.
+    const REAL_ALGOLIA: &str = include_str!("testdata/hn-50745275-algolia.json");
+    const REAL_FIREBASE: &str = include_str!("testdata/hn-50745275-firebase.json");
+    /// The thread the reader gets for it: the frontend's tests
+    /// (src/lib/discussion.test.ts, src/components/CommentsSheet.test.tsx) run
+    /// on this file. `PAPR_UPDATE_FIXTURES=1 cargo test` rewrites it.
+    const REAL_THREAD: &str = "src/discussion/testdata/hn-50745275-thread.json";
+
+    /// Where each comment sits in Algolia's tree, read straight off the JSON
+    /// nesting: its parent (`None` at the top level) and depth. Comments the
+    /// reader leaves out — gone (deleted, dead, flagged) with no reply left
+    /// under them — are not listed. Each child's own `parent_id` is checked
+    /// against the item it is nested in on the way.
+    fn algolia_places(value: &serde_json::Value) -> HashMap<String, (Option<String>, usize)> {
+        fn walk(
+            item: &serde_json::Value,
+            parent: Option<&str>,
+            depth: usize,
+            out: &mut HashMap<String, (Option<String>, usize)>,
+        ) -> bool {
+            let id = item["id"].as_i64().unwrap().to_string();
+            assert_eq!(item["type"], "comment", "{id}");
+            assert_eq!(
+                item["parent_id"].as_i64().map(|p| p.to_string()).as_deref(),
+                Some(parent.unwrap_or(STORY)),
+                "{id}: nested under one item, parent_id names another"
+            );
+            let mut kept_child = false;
+            for child in item["children"].as_array().unwrap() {
+                kept_child |= walk(child, Some(&id), depth + 1, out);
+            }
+            let text = item["text"].as_str().unwrap_or("").trim();
+            let gone = item["author"].is_null() || matches!(text, "" | "[dead]" | "[flagged]");
+            let kept = !gone || kept_child;
+            if kept {
+                out.insert(id, (parent.map(str::to_string), depth));
+            }
+            kept
+        }
+        const STORY: &str = "50745275";
+        let mut out = HashMap::new();
+        for child in value["children"].as_array().unwrap() {
+            walk(child, None, 0, &mut out);
+        }
+        out
+    }
+
+    fn thread_places(
+        comments: &[Comment],
+        parent: Option<&str>,
+        depth: usize,
+        out: &mut HashMap<String, (Option<String>, usize)>,
+    ) {
+        for c in comments {
+            assert!(
+                out.insert(c.id.clone(), (parent.map(str::to_string), depth))
+                    .is_none(),
+                "{} appears twice",
+                c.id
+            );
+            thread_places(&c.children, Some(&c.id), depth + 1, out);
+        }
+    }
+
+    fn real_thread() -> Thread {
+        build_thread(
+            serde_json::from_str(REAL_ALGOLIA).unwrap(),
+            serde_json::from_str::<Option<FirebaseItem>>(REAL_FIREBASE).unwrap(),
+        )
+    }
+
+    /// Acceptance: true threading. Every comment of a real 349-comment thread
+    /// is nested under the same parent, at the same depth, as in HN's tree.
+    #[test]
+    fn a_real_thread_keeps_every_parent_and_depth() {
+        let algolia: serde_json::Value = serde_json::from_str(REAL_ALGOLIA).unwrap();
+        let expected = algolia_places(&algolia);
+        let thread = real_thread();
+        let mut actual = HashMap::new();
+        thread_places(&thread.comments, None, 0, &mut actual);
+
+        assert_eq!(expected.len(), 349);
+        assert_eq!(count(&thread.comments), 349);
+        for (id, place) in &expected {
+            assert_eq!(
+                actual.get(id),
+                Some(place),
+                "comment {id}: parent and depth"
+            );
+        }
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "no comment the tree doesn't have"
+        );
+        assert_eq!(
+            actual.values().map(|(_, d)| *d).max(),
+            Some(12),
+            "13 levels"
+        );
+
+        // The flagged comment stays, as a placeholder, over its 3 replies (8
+        // comments in all).
+        let flagged = &actual["50745681"];
+        assert_eq!(flagged.1, 1);
+        let parent = thread
+            .comments
+            .iter()
+            .find(|c| Some(&c.id) == flagged.0.as_ref())
+            .unwrap();
+        let placeholder = parent.children.iter().find(|c| c.id == "50745681").unwrap();
+        assert_eq!(placeholder.gone, Some(Gone::Dead));
+        assert_eq!(placeholder.author, None);
+        assert_eq!(placeholder.html, "");
+        assert_eq!(placeholder.children.len(), 3);
+        assert_eq!(count(&placeholder.children), 8);
+
+        // The top level in HN's ranking (Firebase's kids, minus the dead and
+        // deleted ones Algolia leaves out).
+        let story: serde_json::Value = serde_json::from_str(REAL_FIREBASE).unwrap();
+        let ranked: Vec<String> = story["kids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_i64().unwrap().to_string())
+            .filter(|k| expected.get(k).is_some_and(|(p, _)| p.is_none()))
+            .collect();
+        let top: Vec<&str> = ids(&thread.comments);
+        assert_eq!(top, ranked.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    /// The thread the frontend's tests use is this adapter's output for it.
+    #[test]
+    fn the_frontend_fixture_is_this_adapters_thread() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(REAL_THREAD);
+        let thread = serde_json::to_value(real_thread()).unwrap();
+        if std::env::var_os("PAPR_UPDATE_FIXTURES").is_some() {
+            std::fs::write(&path, serde_json::to_string(&thread).unwrap() + "\n").unwrap();
+        }
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            fixture == thread,
+            "{REAL_THREAD} is out of date: rerun with PAPR_UPDATE_FIXTURES=1"
+        );
+    }
 }

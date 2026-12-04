@@ -172,6 +172,10 @@ interface UiState {
   commentsOpen: boolean;
   /** The sheet's last open height, a fraction of the reading area. */
   commentsHeight: number;
+  /** The collapsed comments of each thread (keyed "site:id") for the rest of
+   *  the session: they stay collapsed when the sheet closes and reopens, or
+   *  the article is left and come back to. Not persisted. */
+  commentsCollapsed: Record<string, ReadonlySet<string>>;
   /** Hide already-read articles in the list. */
   unreadOnly: boolean;
   /** Sort the list oldest-first instead of newest-first. */
@@ -223,6 +227,7 @@ interface UiState {
   closeBrowse: () => void;
   setCommentsOpen: (open: boolean) => void;
   setCommentsHeight: (fraction: number) => void;
+  setCommentsCollapsed: (thread: string, ids: ReadonlySet<string>) => void;
   toggleUnreadOnly: () => void;
   toggleSort: () => void;
   setListAnchor: (offset: number) => void;
@@ -336,6 +341,7 @@ export const useUi = create<UiState>((set, get) => ({
     COMMENTS_HEIGHT.min,
     COMMENTS_HEIGHT.max,
   ),
+  commentsCollapsed: {},
   unreadOnly: false,
   sortOldest: false,
   listAnchor: 0,
@@ -395,6 +401,8 @@ export const useUi = create<UiState>((set, get) => ({
     ls.set("commentsHeight", commentsHeight);
     set({ commentsHeight });
   },
+  setCommentsCollapsed: (thread, ids) =>
+    set((s) => ({ commentsCollapsed: { ...s.commentsCollapsed, [thread]: ids } })),
   // Toggling a filter/sort rebuilds the list, so re-anchor to the newest page.
   toggleUnreadOnly: () => set((s) => ({ unreadOnly: !s.unreadOnly, listAnchor: 0 })),
   toggleSort: () => set((s) => ({ sortOldest: !s.sortOldest, listAnchor: 0 })),

@@ -236,6 +236,7 @@
     "collapseAll": "全部折叠",
     "expandAll": "全部展开",
     "collapseThread": "折叠此讨论串",
+    "collapseComment": "折叠 {{author}} 的评论",
     "deleted": "[已删除]",
     "dead": "[已隐藏]",
     "opHint": "发帖人"

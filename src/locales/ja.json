@@ -236,6 +236,7 @@
     "collapseAll": "すべて折りたたむ",
     "expandAll": "すべて展開",
     "collapseThread": "このスレッドを折りたたむ",
+    "collapseComment": "{{author}} のコメントを折りたたむ",
     "deleted": "[削除済み]",
     "dead": "[非表示]",
     "opHint": "投稿者"

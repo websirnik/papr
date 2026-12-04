@@ -12,34 +12,42 @@
 //
 // The thread is virtualized (threads of 500+ comments are common): the tree
 // is flattened into rows (lib/discussion.ts), a collapsed comment's replies
-// left out.
+// left out. Each comment's header starts at its nesting column, and its own
+// rail runs down that column beside its body and all its replies; clicking
+// the header or the rail collapses the comment and its whole subtree to the
+// header line with "(+N)" (the replies it hides). Collapsed comments are kept
+// per thread for the session (store `commentsCollapsed`), so scrolling them
+// out of the virtual window, closing the sheet or leaving the article keeps
+// them collapsed. Read-only: no voting, replying or HN login.
 
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import * as api from "../api";
 import { COMMENTS_HEIGHT, useUi } from "../store";
 import { relTime } from "../lib/feedMeta";
 import {
+  allCollapsed,
   collapseAll,
+  columnWidth,
+  columnX,
   commentIds,
   flattenThread,
   newSince,
   siteName,
   stepRow,
   threadPageUrl,
+  toggleCollapsed,
   type ThreadRow,
 } from "../lib/discussion";
 import { reportError } from "../toast";
-import type { DiscussionRef, DiscussionView } from "../types";
+import type { DiscussionComment, DiscussionRef, DiscussionView } from "../types";
 import Icon from "./Icon";
 
 /** Height of the closed sheet's peek bar. */
 export const PEEK_PX = 40;
-/** Indentation per reply level, and the deepest level still indented. */
-const INDENT_PX = 16;
-const MAX_INDENT_DEPTH = 10;
+const NONE_COLLAPSED: ReadonlySet<string> = new Set();
 /** Overlays that own the keyboard: the sheet's keys stay out of their way
  *  (the same list App's global shortcuts defer to). */
 const OVERLAYS =
@@ -215,7 +223,25 @@ export default function CommentsSheet({
   }, [open, view, seen.isSuccess, ids, threadRef]);
 
   // ── the thread list ──
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const threadKey = `${threadRef.site}:${threadRef.id}`;
+  const collapsed = useUi((s) => s.commentsCollapsed[threadKey]) ?? NONE_COLLAPSED;
+  const storeCollapsed = useUi((s) => s.setCommentsCollapsed);
+  const setCollapsed = (next: ReadonlySet<string>) => storeCollapsed(threadKey, next);
+  // Who wrote each comment, for the rails' labels ("Collapse ada's comment").
+  const authors = useMemo(() => {
+    const map = new Map<string, string | null>();
+    const walk = (list: readonly DiscussionComment[]) => {
+      for (const c of list) {
+        map.set(c.id, c.author);
+        walk(c.children);
+      }
+    };
+    if (thread) walk(thread.comments);
+    return map;
+  }, [thread]);
+  // The comment whose rail or header the pointer is on: its whole rail lights
+  // up, showing what a click would collapse.
+  const [hot, setHot] = useState<string | null>(null);
   const rows = useMemo(
     () => (thread ? flattenThread(thread.comments, collapsed) : []),
     [thread, collapsed],
@@ -258,19 +284,22 @@ export default function CommentsSheet({
     if (i >= 0) reveal(i);
   };
   const toggle = (id: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setCollapsed(toggleCollapsed(collapsed, id));
     setCursor(id);
     revealRef.current = id;
   };
-  const allCollapsed = collapsed.size > 0;
+  const everyThreadCollapsed = !!thread && allCollapsed(thread.comments, collapsed);
+  // Collapse all: every top-level comment; expand all: everything. The
+  // cursor moves to its top-level comment so it stays on a visible row.
   const toggleAll = () => {
-    setCollapsed(allCollapsed || !thread ? new Set() : collapseAll(thread.comments));
-    if (cursor) revealRef.current = cursor;
+    if (!thread) return;
+    setCollapsed(everyThreadCollapsed ? NONE_COLLAPSED : collapseAll(thread.comments, collapsed));
+    const row = cursorIndex >= 0 ? rows[cursorIndex] : null;
+    const keep = row ? (row.ancestors[0] ?? row.comment.id) : null;
+    if (keep) {
+      setCursor(keep);
+      revealRef.current = keep;
+    }
   };
 
   // ── keyboard: j/k, n/p, Enter, x/Esc while open ──
@@ -282,7 +311,7 @@ export default function CommentsSheet({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof HTMLElement ? e.target : null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable)
         return;
@@ -290,6 +319,10 @@ export default function CommentsSheet({
       const s = keyState.current;
       const key = e.key.toLowerCase();
       const go = (dir: 1 | -1, topLevel: boolean) => {
+        // The cursor moves on; a header left focused behind it (clicked or
+        // tabbed to) lets go, so Enter and the focus ring follow the cursor.
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && listRef.current?.contains(focused)) focused.blur();
         const i = stepRow(s.rows, s.cursorIndex, dir, topLevel);
         if (i >= 0) s.select(s.rows[i].comment.id);
       };
@@ -299,8 +332,11 @@ export default function CommentsSheet({
         case "n": go(1, true); break;
         case "p": go(-1, true); break;
         case "enter":
-          // Enter on a focused button or link activates it, as usual.
-          if (target?.closest("button, a")) return;
+          // Enter on a focused button or link activates it, as usual — but on
+          // a comment's header it toggles the comment under the cursor, which
+          // focusing the header moved there (it stays one action, not a
+          // toggle plus the button's own click).
+          if (target?.closest("button, a") && !target.closest(".cm-head")) return;
           if (s.cursorIndex >= 0) s.toggle(s.rows[s.cursorIndex].comment.id);
           break;
         case "x":
@@ -433,7 +469,7 @@ export default function CommentsSheet({
           </div>
           {thread && thread.comments.length > 0 && (
             <button type="button" className="cs-text-btn" data-nodrag onClick={toggleAll}>
-              {allCollapsed ? t("comments.expandAll") : t("comments.collapseAll")}
+              {everyThreadCollapsed ? t("comments.expandAll") : t("comments.collapseAll")}
             </button>
           )}
           <button
@@ -478,7 +514,7 @@ export default function CommentsSheet({
         ) : !thread ? (
           <div className="cs-inner cs-skeleton" aria-busy="true">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="cs-sk-row" style={{ paddingLeft: 20 + (i % 3) * INDENT_PX }}>
+              <div key={i} className="cs-sk-row" style={{ paddingLeft: 20 + columnX(i % 3) }}>
                 <div className="sk-line" style={{ width: 120 }} />
                 <div className="sk-line" style={{ width: "92%" }} />
                 <div className="sk-line" style={{ width: "64%" }} />
@@ -504,8 +540,12 @@ export default function CommentsSheet({
                   <CommentRow
                     row={row}
                     op={thread.author}
+                    authors={authors}
                     isNew={newIds.has(row.comment.id)}
                     current={item.index === cursorIndex}
+                    hot={hot}
+                    onHot={setHot}
+                    onFocusRow={setCursor}
                     onToggle={toggle}
                     onLinkClick={onLinkClick}
                   />
@@ -519,30 +559,64 @@ export default function CommentsSheet({
   );
 }
 
-/** One comment: depth rails, a header (author, OP, time, new, "(+N)" when
- *  collapsed) and the body. `actions` is the slot vote / reply buttons would
- *  go in; this read-only build passes none. */
+/** One comment: the rails of its ancestors, its header line (author, OP,
+ *  time, new, "(+N)" when collapsed), then — unless collapsed — its body with
+ *  its own rail beside it. A rail belongs to the comment whose header it
+ *  starts under, and runs on beside all of that comment's replies; clicking
+ *  it, or the header, collapses that comment. */
 function CommentRow({
   row,
   op,
+  authors,
   isNew,
   current,
+  hot,
+  onHot,
+  onFocusRow,
   onToggle,
   onLinkClick,
-  actions,
 }: {
   row: ThreadRow;
   op: string | null;
+  authors: ReadonlyMap<string, string | null>;
   isNew: boolean;
   current: boolean;
+  hot: string | null;
+  onHot: (id: string | null) => void;
+  /** Keyboard focus reached the comment's header (Tab): it becomes the
+   *  cursor, for j/k and Enter. */
+  onFocusRow: (id: string) => void;
   onToggle: (id: string) => void;
   onLinkClick: (e: React.MouseEvent) => void;
-  actions?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const { comment, depth, ancestors, hidden } = row;
-  const indent = Math.min(depth, MAX_INDENT_DEPTH) * INDENT_PX;
-  const collapsed = hidden > 0;
+  const { comment, depth, ancestors, collapsed, hidden } = row;
+  const rail = (owner: string, level: number, own: boolean) => {
+    const author = authors.get(owner);
+    const label = author
+      ? t("comments.collapseComment", { author })
+      : t("comments.collapseThread");
+    return (
+      <button
+        key={owner}
+        type="button"
+        className={["cm-rail", own && "own", hot === owner && "hot"].filter(Boolean).join(" ")}
+        data-owner={owner}
+        style={
+          {
+            "--x": `${columnX(level)}px`,
+            "--w": `${columnWidth(level)}px`,
+          } as React.CSSProperties
+        }
+        onClick={() => onToggle(owner)}
+        onMouseEnter={() => onHot(owner)}
+        onMouseLeave={() => onHot(null)}
+        title={label}
+        aria-label={label}
+        tabIndex={-1}
+      />
+    );
+  };
   return (
     <article
       className={[
@@ -554,28 +628,27 @@ function CommentRow({
       ]
         .filter(Boolean)
         .join(" ")}
-      style={{ "--indent": `${indent}px` } as React.CSSProperties}
+      style={
+        {
+          "--x": `${columnX(depth)}px`,
+          "--w": `${columnWidth(depth)}px`,
+        } as React.CSSProperties
+      }
+      data-id={comment.id}
       aria-level={depth + 1}
     >
-      {ancestors.slice(0, MAX_INDENT_DEPTH).map((id, i) => (
-        <button
-          key={id}
-          type="button"
-          className="cm-rail"
-          style={{ "--rail": `${i * INDENT_PX}px` } as React.CSSProperties}
-          onClick={() => onToggle(id)}
-          title={t("comments.collapseThread")}
-          aria-label={t("comments.collapseThread")}
-          tabIndex={-1}
-        />
-      ))}
-      <header
-        className="cm-head"
-        onClick={(e) => {
-          if ((e.target as HTMLElement).closest("a")) return;
+      {ancestors.map((id, level) => rail(id, level, false))}
+      <button
+        type="button"
+        className={`cm-head ${hot === comment.id ? "hot" : ""}`}
+        aria-expanded={!collapsed}
+        onClick={() => {
           if (window.getSelection()?.toString()) return;
           onToggle(comment.id);
         }}
+        onFocus={() => onFocusRow(comment.id)}
+        onMouseEnter={() => onHot(comment.id)}
+        onMouseLeave={() => onHot(null)}
       >
         {comment.gone ? (
           <span className="cm-gone">
@@ -596,17 +669,20 @@ function CommentRow({
         </time>
         {isNew && <span className="cm-new">{t("comments.new")}</span>}
         {collapsed && <span className="cm-hidden">(+{hidden})</span>}
-        {actions && <span className="cm-actions">{actions}</span>}
-      </header>
-      {!collapsed && comment.html && (
-        <div
-          className="cm-body"
-          onClick={onLinkClick}
-          onAuxClick={onLinkClick}
-          dangerouslySetInnerHTML={{ __html: comment.html }}
-        />
+      </button>
+      {!collapsed && (
+        <div className="cm-main">
+          {rail(comment.id, depth, true)}
+          {comment.html && (
+            <div
+              className="cm-body"
+              onClick={onLinkClick}
+              onAuxClick={onLinkClick}
+              dangerouslySetInnerHTML={{ __html: comment.html }}
+            />
+          )}
+        </div>
       )}
     </article>
   );
 }
-

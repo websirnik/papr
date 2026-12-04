@@ -9,11 +9,13 @@ export interface ThreadRow {
   comment: DiscussionComment;
   /** 0 for a top-level comment. */
   depth: number;
-  /** The comment's ancestors, outermost first: one depth rail each, and
-   *  clicking a rail collapses that ancestor. */
+  /** The comment's ancestors, outermost first, its parent last: one depth
+   *  rail each, and clicking a rail collapses that ancestor. */
   ancestors: string[];
-  /** For a collapsed comment, how many comments it hides, itself included
-   *  (shown as "(+N)", HN's count); 0 when expanded. */
+  /** Collapsed: the comment shows as its header line alone. */
+  collapsed: boolean;
+  /** For a collapsed comment, how many replies it hides — all of its
+   *  descendants, shown as "(+N)"; 0 when expanded. */
   hidden: number;
 }
 
@@ -37,7 +39,8 @@ export function flattenThread(
         comment,
         depth: ancestors.length,
         ancestors,
-        hidden: isCollapsed ? 1 + countComments(comment.children) : 0,
+        collapsed: isCollapsed,
+        hidden: isCollapsed ? countComments(comment.children) : 0,
       });
       if (!isCollapsed && comment.children.length > 0) {
         walk(comment.children, [...ancestors, comment.id]);
@@ -74,9 +77,51 @@ export function newSince(
   return new Set(ids.filter((id) => !before.has(id)));
 }
 
-/** "Collapse all": every top-level comment, each then showing its "(+N)". */
-export function collapseAll(comments: readonly DiscussionComment[]): Set<string> {
-  return new Set(comments.map((c) => c.id));
+/** `collapsed` with comment `id` collapsed if it wasn't, expanded if it was. */
+export function toggleCollapsed(collapsed: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(collapsed);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+/** "Collapse all": every top-level comment collapsed, each then showing its
+ *  "(+N)". Replies collapsed before stay so, for when their thread opens. */
+export function collapseAll(
+  comments: readonly DiscussionComment[],
+  collapsed: ReadonlySet<string> = new Set(),
+): Set<string> {
+  return new Set([...collapsed, ...comments.map((c) => c.id)]);
+}
+
+/** Whether every top-level comment is collapsed (the button then offers
+ *  "Expand all", which expands everything). */
+export function allCollapsed(
+  comments: readonly DiscussionComment[],
+  collapsed: ReadonlySet<string>,
+): boolean {
+  return comments.length > 0 && comments.every((c) => collapsed.has(c.id));
+}
+
+/** Nesting columns: each reply level starts one column right of its parent,
+ *  at every depth. The first levels get a full column; deeper ones a narrow
+ *  one, so a long back-and-forth keeps nesting without squeezing the text
+ *  away. */
+const COLUMN_PX = 16;
+const NARROW_COLUMN_PX = 8;
+const FULL_COLUMNS = 8;
+
+/** Where nesting level `depth` starts, from the thread's left edge: a
+ *  comment's header and its own rail, which flanks its body and replies. */
+export function columnX(depth: number): number {
+  return depth <= FULL_COLUMNS
+    ? depth * COLUMN_PX
+    : FULL_COLUMNS * COLUMN_PX + (depth - FULL_COLUMNS) * NARROW_COLUMN_PX;
+}
+
+/** The width of level `depth`'s column, which its rail fills. */
+export function columnWidth(depth: number): number {
+  return columnX(depth + 1) - columnX(depth);
 }
 
 /** The row j/k (or n/p, with `topLevel`) moves to from row `from` (−1 when

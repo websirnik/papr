@@ -239,6 +239,7 @@
     "collapseAll": "Collapse all",
     "expandAll": "Expand all",
     "collapseThread": "Collapse this thread",
+    "collapseComment": "Collapse {{author}}'s comment",
     "deleted": "[deleted]",
     "dead": "[dead]",
     "opHint": "Posted the story"
