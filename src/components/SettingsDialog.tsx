@@ -625,12 +625,16 @@ function AppearanceSection() {
             onChange={setDensity}
           />
         </Row>
-        <Row label={t("settings.appearance.listStyle")}>
+        <Row
+          label={t("settings.appearance.listStyle")}
+          desc={t("settings.appearance.listStyleDesc")}
+        >
           <Segmented
             value={viewMode}
             options={[
               { value: "list", label: t("settings.appearance.listStyleList") },
               { value: "card", label: t("settings.appearance.listStyleCard") },
+              { value: "headlines", label: t("settings.appearance.listStyleHeadlines") },
             ]}
             onChange={setViewMode}
           />

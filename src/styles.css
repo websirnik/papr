@@ -883,6 +883,38 @@ button { font-family: inherit; }
   overflow: hidden;
 }
 
+/* headlines variant — two fixed lines: favicon + feed, then a one-line title.
+   No dot, time, snippet or icons; state rides on type instead (unread titles
+   in full ink at 600, read ones drop to muted 450 and the feed line fades).
+   Vertical padding is half the density's, so each density stays a deliberate
+   step but every one is tighter than Compact's list rows. The fixed line
+   heights keep the virtualizer's row estimate exact (ArticleList.tsx). */
+.art.headline {
+  padding: calc(var(--row-py) / 2) var(--list-px);
+}
+.art.headline .art-head {
+  height: 16px;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.art.headline .sb-feed-avatar {
+  width: 14px; height: 14px;
+  border-radius: 3px;
+  font-size: 8.5px;
+}
+.art.headline .art-feed { max-width: none; }
+.art.headline .art-title {
+  display: block;
+  font-size: 13.5px;
+  line-height: 19px;
+  margin: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.art.headline.read .art-title { font-weight: 450; }
+.art.headline.read .sb-feed-avatar { opacity: 0.7; }
+
 /* ====== Reader ====== */
 .reader {
   background: var(--reader);

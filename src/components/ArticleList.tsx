@@ -15,6 +15,8 @@ import { clampToViewport } from "../lib/viewport";
 import type { ArticleSummary, Feed } from "../types";
 import Icon from "./Icon";
 import ContextMenu, { type MenuEntry } from "./ContextMenu";
+import HeadlineRow from "./HeadlineRow";
+import { headlineRowHeight } from "../lib/listLayout";
 
 const PAGE = 60;
 
@@ -107,14 +109,19 @@ export default function ArticleList({ onToast }: Props) {
   const baseOffset = (browse.data?.pageParams?.[0] as number | undefined) ?? listAnchor;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const headlines = viewMode === "headlines";
+  // Headline rows have a fixed height, so their estimate is exact — which
+  // keeps the prepend scroll-nudge below precise for them too.
   const rowEstimate =
     viewMode === "card"
       ? 320
-      : density === "compact"
-        ? 78
-        : density === "spacious"
-          ? 122
-          : 98;
+      : headlines
+        ? headlineRowHeight(density)
+        : density === "compact"
+          ? 78
+          : density === "spacious"
+            ? 122
+            : 98;
   const virt = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,
@@ -527,11 +534,11 @@ export default function ArticleList({ onToast }: Props) {
       <div className="list-scroll" ref={scrollRef}>
         {browse.isLoading && (
           <div>
-            {Array.from({ length: 7 }).map((_, i) => (
+            {Array.from({ length: headlines ? 12 : 7 }).map((_, i) => (
               <div className="sk-art" key={i}>
                 <div className="sk-line" style={{ width: "40%" }} />
                 <div className="sk-line" style={{ width: "92%", height: 12 }} />
-                <div className="sk-line" style={{ width: "70%" }} />
+                {!headlines && <div className="sk-line" style={{ width: "70%" }} />}
               </div>
             ))}
           </div>
@@ -615,8 +622,8 @@ export default function ArticleList({ onToast }: Props) {
                 >
                   <div
                     className={`art ${viewMode === "card" ? "card" : ""} ${
-                      selectedId === a.id ? "active" : ""
-                    } ${a.isRead ? "read" : ""}`}
+                      headlines ? "headline" : ""
+                    } ${selectedId === a.id ? "active" : ""} ${a.isRead ? "read" : ""}`}
                     role="option"
                     id={`option-article-${a.id}`}
                     aria-selected={selectedId === a.id}
@@ -628,59 +635,71 @@ export default function ArticleList({ onToast }: Props) {
                     onMouseEnter={(e) => onHover(a, e)}
                     onMouseLeave={leaveHover}
                   >
-                    {viewMode === "card" && showCardThumbs && (
-                      <CardThumb article={a} />
-                    )}
-                    <div className="art-head">
-                      {!a.isRead && <span className="art-dot" />}
-                      <span className="art-feed">{a.feedTitle}</span>
-                      {feed && feed.sourceType !== "rss" && (
-                        <span className="src-badge">{feed.sourceType}</span>
-                      )}
-                      <span className="art-sep">·</span>
-                      <span className="art-time">{relTime(a.publishedAt)}</span>
-                      {(rt.isTranslating || rt.error) && (
-                        <span
-                          className={`art-translate-status ${
-                            rt.error ? "error" : "loading"
-                          }`}
-                          data-no-hover-preview
-                          title={
-                            rt.error || t("articleList.translateStatusLoading")
-                          }
-                          aria-label={
-                            rt.error || t("articleList.translateStatusLoading")
-                          }
-                          onMouseEnter={leaveHover}
-                        >
-                          <Icon
-                            name={rt.error ? "alert" : "refresh"}
-                            size={11}
-                            className={rt.error ? undefined : "spinning"}
-                          />
-                        </span>
-                      )}
-                      {a.isStarred && (
-                        <span className="art-star">
-                          <Icon name="star-fill" size={12} />
-                        </span>
-                      )}
-                      {a.readLater && !a.isStarred && (
-                        <span className="art-star">
-                          <Icon name="bookmark-fill" size={12} />
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="art-title" title={rt.hasTranslation ? a.title : undefined}>
-                      {rt.title}
-                    </h3>
-                    {rt.snippet && (
-                      <p
-                        className="art-snippet"
-                        title={rt.hasTranslation ? (a.snippet ?? undefined) : undefined}
-                      >
-                        {rt.snippet}
-                      </p>
+                    {headlines ? (
+                      <HeadlineRow
+                        feedId={a.feedId}
+                        feedTitle={a.feedTitle}
+                        faviconUrl={feed?.faviconUrl}
+                        title={rt.title}
+                        originalTitle={rt.hasTranslation ? a.title : undefined}
+                      />
+                    ) : (
+                      <>
+                        {viewMode === "card" && showCardThumbs && (
+                          <CardThumb article={a} />
+                        )}
+                        <div className="art-head">
+                          {!a.isRead && <span className="art-dot" />}
+                          <span className="art-feed">{a.feedTitle}</span>
+                          {feed && feed.sourceType !== "rss" && (
+                            <span className="src-badge">{feed.sourceType}</span>
+                          )}
+                          <span className="art-sep">·</span>
+                          <span className="art-time">{relTime(a.publishedAt)}</span>
+                          {(rt.isTranslating || rt.error) && (
+                            <span
+                              className={`art-translate-status ${
+                                rt.error ? "error" : "loading"
+                              }`}
+                              data-no-hover-preview
+                              title={
+                                rt.error || t("articleList.translateStatusLoading")
+                              }
+                              aria-label={
+                                rt.error || t("articleList.translateStatusLoading")
+                              }
+                              onMouseEnter={leaveHover}
+                            >
+                              <Icon
+                                name={rt.error ? "alert" : "refresh"}
+                                size={11}
+                                className={rt.error ? undefined : "spinning"}
+                              />
+                            </span>
+                          )}
+                          {a.isStarred && (
+                            <span className="art-star">
+                              <Icon name="star-fill" size={12} />
+                            </span>
+                          )}
+                          {a.readLater && !a.isStarred && (
+                            <span className="art-star">
+                              <Icon name="bookmark-fill" size={12} />
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="art-title" title={rt.hasTranslation ? a.title : undefined}>
+                          {rt.title}
+                        </h3>
+                        {rt.snippet && (
+                          <p
+                            className="art-snippet"
+                            title={rt.hasTranslation ? (a.snippet ?? undefined) : undefined}
+                          >
+                            {rt.snippet}
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

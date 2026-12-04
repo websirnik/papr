@@ -38,7 +38,12 @@ export function resolveMode(mode: Mode): ResolvedMode {
   return mode;
 }
 export type Density = "compact" | "cozy" | "spacious";
-export type ViewMode = "list" | "card";
+/** The article-list layout — *what* each row shows, orthogonal to `Density`
+ *  (*how much room* it gets). "list" is feed · time, title and snippet; "card"
+ *  adds a thumbnail; "headlines" strips a row to the feed (favicon + name) over
+ *  a single-line title, for fast triage of long lists. */
+export type ViewMode = "list" | "card" | "headlines";
+export const VIEW_MODES: readonly ViewMode[] = ["list", "card", "headlines"];
 export type StartupView = "all" | "unread" | "starred" | "last";
 export type ReaderFont = "serif" | "sans" | "hyperlegible";
 
@@ -297,7 +302,7 @@ export const useUi = create<UiState>((set, get) => ({
     ["compact", "cozy", "spacious"],
     "cozy",
   ),
-  viewMode: ls.oneOf<ViewMode>("viewMode", ["list", "card"], "list"),
+  viewMode: ls.oneOf<ViewMode>("viewMode", VIEW_MODES, "list"),
   readerFont: loadReaderFont(),
   readerSize: ls.num("readerSize", 17, READER_BOUNDS.size.min, READER_BOUNDS.size.max),
   readerLeading: ls.num(
