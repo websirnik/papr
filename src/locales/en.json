@@ -534,6 +534,7 @@
     },
     "about": {
       "tagline": "A quiet, paper-like RSS reader",
+      "forkBuild": "Fork build — in-app updates are turned off",
       "creditsFonts": "Inter Tight by Rasmus Andersson · Newsreader by Production Type",
       "creditsRender": "CJK text rendered with PingFang SC · accent colors from the OKLCH color space",
       "creditsThanks": "Thanks to everyone who maintains open standards — RSS keeps independent writing reachable."

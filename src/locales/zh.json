@@ -534,6 +534,7 @@
     },
     "about": {
       "tagline": "把信息流，变回一份安静的读物",
+      "forkBuild": "分支版本，已关闭应用内更新",
       "creditsFonts": "Inter Tight by Rasmus Andersson · Newsreader by Production Type",
       "creditsRender": "中文显示由 PingFang SC 渲染 · 强调色取自 OKLCH 色彩空间",
       "creditsThanks": "感谢所有维护开放标准的人 — RSS 让独立写作仍然可达。"

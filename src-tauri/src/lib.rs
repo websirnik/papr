@@ -70,13 +70,14 @@ pub fn run() {
             None,
         ));
 
-    // Desktop-only in-app update: the updater plugin pulls signed bundles from
-    // the GitHub release feed; the process plugin performs the relaunch.
+    // Fork: the in-app updater is off. Upstream registers
+    // `tauri_plugin_updater` here against the l0ng-ai/papr release feed, which
+    // would offer upstream builds over this fork; the plugin is not built in
+    // at all, so no code path (startup check, About, devtools) can install one.
+    // The process plugin stays registered as upstream has it.
     #[cfg(desktop)]
     {
-        builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init());
+        builder = builder.plugin(tauri_plugin_process::init());
     }
 
     builder

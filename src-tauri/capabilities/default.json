@@ -15,7 +15,6 @@
     "autostart:allow-disable",
     "autostart:allow-is-enabled",
     "deep-link:default",
-    "updater:default",
     "process:default"
   ]
 }

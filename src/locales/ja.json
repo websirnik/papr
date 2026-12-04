@@ -534,6 +534,7 @@
     },
     "about": {
       "tagline": "静かな紙のような RSS リーダー",
+      "forkBuild": "フォーク版のため、アプリ内アップデートはオフです",
       "creditsFonts": "Inter Tight by Rasmus Andersson · Newsreader by Production Type",
       "creditsRender": "CJK テキストは PingFang SC で表示 · アクセントカラーは OKLCH 色空間から採用",
       "creditsThanks": "オープン標準を支えるすべての人に感謝します — RSS は独立した執筆を今も身近に保ちます。"

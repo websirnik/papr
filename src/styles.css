@@ -2101,6 +2101,7 @@ button { font-family: inherit; }
   margin-bottom: 14px;
 }
 .s-about .about-update { margin-bottom: 30px; }
+.s-about .about-fork { font-size: 12px; color: var(--muted); margin: -6px 0 30px; }
 .s-about .credits {
   font-size: 12px;
   color: var(--muted);
