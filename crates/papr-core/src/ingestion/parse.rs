@@ -147,7 +147,8 @@ pub fn clamp_publish_date(
 /// The entry's discussion page: an explicit RSS `<comments>` (resolved
 /// against the feed's base, http(s) only), then an Atom
 /// `<link rel="replies" type="text/html">`, then the Hacker News fallbacks
-/// (see `comments.rs`).
+/// (see `comments.rs`). A candidate that is the article's own page (Blogger's
+/// `post.html#comment-form`) is skipped, so the next source gets its turn.
 fn pick_comments_url(
     e: &Entry,
     explicit: Option<&str>,
@@ -156,8 +157,10 @@ fn pick_comments_url(
     guid: &str,
     raw_html: &str,
 ) -> Option<String> {
+    let elsewhere = |c: &String| !comments::is_article_page(c, url);
     explicit
         .and_then(|c| comments::web_url(&resolve_url(c.trim(), base)))
+        .filter(elsewhere)
         .or_else(|| {
             e.links
                 .iter()
@@ -166,6 +169,7 @@ fn pick_comments_url(
                         && l.media_type.as_deref().is_none_or(|t| t.contains("html"))
                 })
                 .and_then(|l| comments::web_url(&resolve_url(&l.href, base)))
+                .filter(elsewhere)
         })
         .or_else(|| comments::hn_fallback(url, Some(guid), Some(raw_html)))
 }
@@ -619,30 +623,33 @@ mod tests {
             p.articles[0].comments_url.as_deref(),
             Some("https://news.ycombinator.com/item?id=50749376")
         );
-        // An Ask HN item links to its own thread.
-        assert_eq!(
-            p.articles[1].comments_url.as_deref(),
-            Some("https://news.ycombinator.com/item?id=50749999")
-        );
+        // An Ask HN item links to its own thread: the article *is* the
+        // comments page, so there is no separate one to offer.
+        assert_eq!(p.articles[1].comments_url, None);
     }
 
     #[test]
     fn generic_comments_element_is_not_hn_specific() {
         let rss = br#"<rss version="2.0"><channel><title>Blog</title><link>https://blog.example.com/</link>
             <item><title>Post</title><link>https://blog.example.com/post</link>
-              <guid>post-1</guid><comments>/post#comments</comments></item>
+              <guid>post-1</guid><comments>/forum/post-1</comments></item>
             <item><title>No comments</title><link>https://blog.example.com/quiet</link>
               <guid>post-2</guid></item>
             <item><title>Mail</title><guid>post-3</guid><comments>mailto:me@example.com</comments></item>
+            <item><title>Blogger</title><link>http://blog.example.com/2026/12/post.html</link>
+              <guid>post-4</guid>
+              <comments>http://blog.example.com/2026/12/post.html#comment-form</comments></item>
             </channel></rss>"#;
         let p = super::parse_feed(rss, "https://blog.example.com/feed").unwrap();
         // Relative `<comments>` resolves against the feed's site.
         assert_eq!(
             p.articles[0].comments_url.as_deref(),
-            Some("https://blog.example.com/post#comments")
+            Some("https://blog.example.com/forum/post-1")
         );
         assert_eq!(p.articles[1].comments_url, None, "an item without <comments> has none");
         assert_eq!(p.articles[2].comments_url, None, "non-http(s) links are dropped");
+        // Blogger's `<comments>` is the post itself plus a fragment: no button.
+        assert_eq!(p.articles[3].comments_url, None, "the article's own page is not a comments page");
     }
 
     #[test]
@@ -669,16 +676,21 @@ mod tests {
               <updated>2026-01-01T00:00:00Z</updated>
               <entry><title>E</title><id>urn:e</id><updated>2026-01-01T00:00:00Z</updated>
                 <link href="https://example.com/e"/>
-                <link rel="replies" type="text/html" href="https://example.com/e#comments"/>
+                <link rel="replies" type="text/html" href="https://example.com/e/comments"/>
               </entry>
               <entry><title>F</title><id>urn:f</id><updated>2026-01-01T00:00:00Z</updated>
                 <link href="https://example.com/f"/>
                 <link rel="replies" type="application/atom+xml" href="https://example.com/f/comments.atom"/>
               </entry>
+              <entry><title>G</title><id>urn:g</id><updated>2026-01-01T00:00:00Z</updated>
+                <link href="https://example.com/g"/>
+                <link rel="replies" type="text/html" href="https://example.com/g#comments"/>
+              </entry>
             </feed>"#;
         let p = super::parse_feed(atom, "https://example.com/atom").unwrap();
-        assert_eq!(p.articles[0].comments_url.as_deref(), Some("https://example.com/e#comments"));
+        assert_eq!(p.articles[0].comments_url.as_deref(), Some("https://example.com/e/comments"));
         assert_eq!(p.articles[1].comments_url, None, "a comments *feed* is not a page");
+        assert_eq!(p.articles[2].comments_url, None, "the article's own page is not a comments page");
     }
 
     #[test]

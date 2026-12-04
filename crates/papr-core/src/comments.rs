@@ -9,13 +9,19 @@
 //!    `feed-rs` keeps as an ordinary link.
 //! 3. Hacker News fallbacks ([`hn_fallback`]) for items that carry no
 //!    element of their own, and for articles stored before this existed:
-//!    - an item URL or guid that is itself `news.ycombinator.com/item?id=…`;
+//!    - a guid that is itself `news.ycombinator.com/item?id=…` (hnrss);
 //!    - hnrss.org's description line `Comments URL: <a href="…">`;
 //!    - news.ycombinator.com/rss's description, a lone `<a href="…item?id=…">Comments</a>`.
 //!
 //! The content fallbacks only take a link that is *labelled* as the comments
 //! link. Digest feeds such as "Hacker News Daily" embed a dozen HN item links
 //! per entry, and none of those is the entry's own discussion.
+//!
+//! A candidate that is the article's own page ([`is_article_page`]) is
+//! skipped at every step: Blogger's `<comments>` is the post itself with
+//! `#comment-form`, and an Ask HN item *is* its thread. Opening either would
+//! just show the article again, and the reader's original-page button already
+//! does that.
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -153,17 +159,42 @@ pub fn hn_item_url(raw: &str) -> Option<String> {
     Some(format!("https://news.ycombinator.com/item?id={id}"))
 }
 
+/// True when `comments` is the article's own page: the same URL once the
+/// fragment is ignored (`post.html#comment-form` vs `post.html`). Hacker News
+/// item URLs compare by item id, so `http://` vs `https://` spellings of one
+/// thread still match. False when either side is missing or unparseable.
+pub fn is_article_page(comments: &str, article_url: Option<&str>) -> bool {
+    let Some(article) = article_url else {
+        return false;
+    };
+    let page = |raw: &str| -> Option<Url> {
+        let canonical = hn_item_url(raw).unwrap_or_else(|| raw.trim().to_string());
+        let mut url = Url::parse(&canonical).ok()?;
+        url.set_fragment(None);
+        Some(url)
+    };
+    match (page(comments), page(article)) {
+        (Some(c), Some(a)) => c == a,
+        _ => false,
+    }
+}
+
 /// Hacker News fallbacks for an item without an explicit comments element —
-/// see the module docs. `content_html` may be the raw feed description or the
-/// sanitized stored body; both keep the anchors these checks look for.
+/// see the module docs. `url` is the article's own link, used only to skip a
+/// candidate that is that same page. `content_html` may be the raw feed
+/// description or the sanitized stored body; both keep the anchors these
+/// checks look for.
 pub fn hn_fallback(
     url: Option<&str>,
     guid: Option<&str>,
     content_html: Option<&str>,
 ) -> Option<String> {
-    url.and_then(hn_item_url)
-        .or_else(|| guid.and_then(hn_item_url))
-        .or_else(|| content_html.and_then(labelled_comments_link))
+    let elsewhere = |c: &String| !is_article_page(c, url);
+    guid.and_then(hn_item_url).filter(elsewhere).or_else(|| {
+        content_html
+            .and_then(labelled_comments_link)
+            .filter(elsewhere)
+    })
 }
 
 /// A comments link the description itself labels as one: hnrss's
@@ -207,7 +238,9 @@ fn labelled_comments_link(html: &str) -> Option<String> {
 /// The comments URL to show for a stored article: the one recorded at
 /// ingestion, else whatever the HN fallbacks can recover from the stored row.
 /// This is what lets articles fetched before the column existed (or by an
-/// upstream build that doesn't write it) still get their button.
+/// upstream build that doesn't write it) still get their button. A stored
+/// link that is the article's own page is dropped here too, so rows saved
+/// before that rule existed lose a pointless button.
 pub fn resolve_stored(
     stored: Option<String>,
     url: Option<&str>,
@@ -217,6 +250,7 @@ pub fn resolve_stored(
     stored
         .as_deref()
         .and_then(web_url)
+        .filter(|c| !is_article_page(c, url))
         .or_else(|| hn_fallback(url, guid, content_html))
 }
 
@@ -319,11 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn hn_item_link_or_guid_is_its_own_comments_page() {
-        assert_eq!(
-            hn_fallback(Some("https://news.ycombinator.com/item?id=7"), None, None).as_deref(),
-            Some("https://news.ycombinator.com/item?id=7")
-        );
+    fn hn_guid_is_the_thread_unless_the_article_is_the_thread() {
+        // hnrss: the guid is the HN thread, the link the story elsewhere.
         assert_eq!(
             hn_fallback(
                 Some("https://example.com/a"),
@@ -332,6 +363,57 @@ mod tests {
             )
             .as_deref(),
             Some("https://news.ycombinator.com/item?id=8")
+        );
+        // Ask HN / text posts link to the thread itself: no separate page,
+        // however the two are spelled and whichever fallback offers it.
+        let ask = "https://news.ycombinator.com/item?id=7";
+        assert_eq!(hn_fallback(Some(ask), Some(ask), None), None);
+        assert_eq!(
+            hn_fallback(
+                Some("http://news.ycombinator.com/item?id=7"),
+                Some(ask),
+                None
+            ),
+            None
+        );
+        let desc = r#"<p>Comments URL: <a href="https://news.ycombinator.com/item?id=7">…</a></p>"#;
+        assert_eq!(hn_fallback(Some(ask), None, Some(desc)), None);
+        // An item URL alone is never its own comments page any more.
+        assert_eq!(hn_fallback(Some(ask), None, None), None);
+    }
+
+    #[test]
+    fn a_link_to_the_article_itself_is_not_a_comments_page() {
+        let post = "http://blog.example.com/2026/12/post.html";
+        // Blogger: `<comments>` is the post with a fragment.
+        assert!(is_article_page(&format!("{post}#comment-form"), Some(post)));
+        assert!(is_article_page(post, Some(&format!("{post}#top"))));
+        // Anything else is a different page, however close.
+        assert!(!is_article_page(
+            &format!("{post}?showComment=1"),
+            Some(post)
+        ));
+        assert!(!is_article_page(
+            "http://blog.example.com/2026/12/other.html",
+            Some(post)
+        ));
+        assert!(!is_article_page(&format!("{post}#comment-form"), None));
+        assert!(!is_article_page("not a url", Some(post)));
+        // A stored one (saved before the rule) is dropped at read time, and
+        // the fallbacks still get their turn.
+        assert_eq!(
+            resolve_stored(Some(format!("{post}#comment-form")), Some(post), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_stored(
+                Some(format!("{post}#comment-form")),
+                Some(post),
+                Some("https://news.ycombinator.com/item?id=9"),
+                None
+            )
+            .as_deref(),
+            Some("https://news.ycombinator.com/item?id=9")
         );
     }
 

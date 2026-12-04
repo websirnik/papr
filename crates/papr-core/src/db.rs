@@ -2707,6 +2707,11 @@ mod tests {
             get_article(&conn, id_of("d")).unwrap().comments_url.as_deref(),
             Some("https://news.ycombinator.com/item?id=4")
         );
+
+        // A link to the article's own page (Blogger's `#comment-form`), as an
+        // earlier build stored it, is not offered.
+        assert!(upsert_article(&conn, feed_id, &mk("e", Some("https://example.com/e#comment-form")), false, &[]).unwrap());
+        assert_eq!(get_article(&conn, id_of("e")).unwrap().comments_url, None);
     }
 
     #[test]
