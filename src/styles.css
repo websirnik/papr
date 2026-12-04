@@ -936,6 +936,11 @@ button { font-family: inherit; }
   flex-direction: column;
   min-height: 0;
   position: relative;
+  /* The reading column: its width and side padding. The article body and the
+     comments sheet's thread both use it, so the comments' left edge is the
+     article text's, at every window width. */
+  --read-col: var(--reader-width, 680px);
+  --read-gutter: 56px;
 }
 
 .reader-toolbar {
@@ -1063,7 +1068,7 @@ button { font-family: inherit; }
 .article {
   max-width: 680px;
   margin: 0 auto;
-  padding: 24px 56px 96px;
+  padding: 24px var(--read-gutter) 96px;
 }
 .article-feed {
   font-size: 12.5px;
@@ -1162,7 +1167,7 @@ button { font-family: inherit; }
      letting them overflow the reading column. */
   overflow-wrap: break-word;
 }
-.article { max-width: var(--reader-width, 680px); }
+.article { max-width: var(--read-col); }
 .article-body p { margin: 0 0 1.05em; }
 .article-body h2 {
   font-size: 22px;
@@ -1570,7 +1575,7 @@ button { font-family: inherit; }
   inset: 0;
   z-index: 20;
 }
-.window.focus .article { max-width: 720px; }
+.window.focus .reader { --read-col: 720px; }
 /* In focus mode the reader is the leftmost pane, so its toolbar must clear
    the macOS traffic-light buttons — which also reveal on hover in fullscreen. */
 .window.focus .reader-toolbar {
@@ -3073,8 +3078,8 @@ button { font-family: inherit; }
 }
 
 .comments-sheet {
-  /* The sheet's left content edge: the header's "155 comments" and every
-     top-level comment start here. */
+  /* The header bar's left padding. The thread itself sits in the reading
+     column (--read-col, --read-gutter), like the article above it. */
   --cs-pad: 18px;
   position: absolute;
   left: 0; right: 0; bottom: 0;
@@ -3241,9 +3246,13 @@ button { font-family: inherit; }
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-/* Not centred: the thread starts at the sheet's left edge, as on HN, however
-   wide the reading area; the comment text keeps its own line length. */
-.cs-inner { position: relative; }
+/* The thread sits in the article's reading column: the same width, centred,
+   so top-level comments start exactly where the article text does. */
+.cs-inner {
+  position: relative;
+  max-width: var(--read-col);
+  margin: 0 auto;
+}
 .cs-state {
   min-height: 100%;
   display: flex;
@@ -3256,14 +3265,15 @@ button { font-family: inherit; }
   font-size: 13px;
 }
 .cs-skeleton { padding-top: 12px; }
-.cs-sk-row { padding: 10px var(--cs-pad) 8px; }
+.cs-sk-row { padding: 10px var(--read-gutter) 8px; }
 
 /* One comment, as on HN: header line and text both indented by its depth
-   (--x), no rails; the header is the collapse toggle. */
+   (--x) from the reading column's text edge, no rails; the header is the
+   collapse toggle. */
 .cm-slot { position: absolute; top: 0; left: 0; width: 100%; }
 .cm {
   position: relative;
-  padding: 7px var(--cs-pad) 7px calc(var(--cs-pad) + var(--x, 0px));
+  padding: 7px var(--read-gutter) 7px calc(var(--read-gutter) + var(--x, 0px));
 }
 .cm.top { padding-top: 16px; }
 /* Collapsed rows are one line each: a run of them ("Collapse all") reads as
@@ -3347,7 +3357,6 @@ button { font-family: inherit; }
 .cm-replies-new { color: var(--accent-ink); }
 
 .cm-body {
-  max-width: 76ch;
   font-family: var(--reader-font);
   font-size: calc(var(--reader-size, 17px) * 0.88 + var(--reader-font-adjust, 0px));
   line-height: 1.55;
@@ -3358,12 +3367,14 @@ button { font-family: inherit; }
 .cm-body blockquote,
 .cm-body pre { margin: 0 0 0.6em; }
 .cm-body > :last-child { margin-bottom: 0; }
-/* HN quotes keep their ">"; the rail and the softer ink mark them. */
+/* HN quotes, their ">" dropped (hn.rs): the rail and the softer ink mark
+   them. A ">>" quote is one blockquote inside another. */
 .cm-body blockquote {
   padding-left: 11px;
   border-left: 2px solid var(--hair-strong);
   color: var(--ink-2);
 }
+.cm-body blockquote blockquote { margin: 0; }
 .cm-body blockquote i { font-style: normal; }
 .cm-body code { font-family: var(--mono); font-size: 0.86em; }
 .cm-body pre {

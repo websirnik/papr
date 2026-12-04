@@ -172,9 +172,10 @@ fn comment(item: AlgoliaItem) -> Option<Comment> {
 /// HN comment markup as the reader shows it. HN separates paragraphs with a
 /// bare `<p>` (the first has none), marks code with `<pre><code>`, and quotes
 /// by starting a paragraph with `>` (often in italics). Each paragraph
-/// becomes a `<p>`, a quoting one a `<blockquote>` (its `>` kept, as HN shows
-/// it), and code blocks stay as they are; then the shared allowlist
-/// sanitizer has the final say.
+/// becomes a `<p>`, a quoting one a `<blockquote>` without its `>` (the
+/// block marks it; `>>` nests one blockquote in another), and code blocks
+/// stay as they are, `>` and all; then the shared allowlist sanitizer has
+/// the final say.
 pub(crate) fn comment_html(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 64);
     for segment in raw.split("<p>") {
@@ -200,17 +201,63 @@ fn paragraph(out: &mut String, text: &str) {
     if text.is_empty() {
         return;
     }
-    let tag = if is_quote(text) { "blockquote" } else { "p" };
-    out.push_str(&format!("<{tag}>{text}</{tag}>"));
+    match unquote(text) {
+        Some((depth, quoted)) => {
+            out.push_str(&"<blockquote>".repeat(depth));
+            out.push_str(&quoted);
+            out.push_str(&"</blockquote>".repeat(depth));
+        }
+        None => out.push_str(&format!("<p>{text}</p>")),
+    }
 }
 
-/// Whether a paragraph quotes: it starts with `>`, maybe inside italics.
-fn is_quote(text: &str) -> bool {
-    let mut t = text.trim_start();
-    while let Some(rest) = t.strip_prefix("<i>").or_else(|| t.strip_prefix("<em>")) {
-        t = rest.trim_start();
+/// How deep `>>` quotes nest at most; more markers still read as this deep.
+const MAX_QUOTE_DEPTH: usize = 3;
+
+/// A quoting paragraph without its leading `>` markers: how many there were
+/// (capped at [`MAX_QUOTE_DEPTH`]) and the text that follows them. `None`
+/// for a paragraph that doesn't start with `>`, or one that is only `>`.
+///
+/// HN writes `>` as `&gt;`, with or without a space after it, and often
+/// inside italics (`<i>&gt; quoted</i>`); `>>` and `> >` quote a quote. Only
+/// the markers at the very start go: a `>` later in the text stays.
+fn unquote(text: &str) -> Option<(usize, String)> {
+    // Italics may open before the marker; they stay, around the rest.
+    let mut rest = text;
+    let mut opened = String::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix("<i>") {
+            opened.push_str("<i>");
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("<em>") {
+            opened.push_str("<em>");
+            rest = r;
+        } else {
+            break;
+        }
     }
-    t.starts_with("&gt;") || t.starts_with('>')
+    let mut depth = 0;
+    while let Some(r) = rest.strip_prefix("&gt;").or_else(|| rest.strip_prefix('>')) {
+        depth += 1;
+        rest = r.trim_start();
+    }
+    // ">= 5 items" compares; it doesn't quote.
+    if depth == 0 || rest.starts_with('=') {
+        return None;
+    }
+    let mut quoted = opened + rest;
+    // `<i>&gt;</i> quoted`: italics that held only the marker go with it.
+    while let Some(r) = quoted
+        .strip_prefix("<i></i>")
+        .or_else(|| quoted.strip_prefix("<em></em>"))
+    {
+        quoted = r.trim_start().to_string();
+    }
+    if quoted.is_empty() {
+        return None;
+    }
+    Some((depth.min(MAX_QUOTE_DEPTH), quoted))
 }
 
 #[cfg(test)]
@@ -383,9 +430,9 @@ mod tests {
         let raw = "<i>&gt;If distributed proportionally</i><p>Why would it?<p>&gt; plain quote<p>Try:<p><pre><code>  let x = 1;\n  x &lt; 2\n</code></pre>and then <a href=\"https:&#x2F;&#x2F;example.com&#x2F;a?b=1&amp;c=2\" rel=\"nofollow\">this</a>.";
         assert_eq!(
             comment_html(raw),
-            "<blockquote><i>&gt;If distributed proportionally</i></blockquote>\
+            "<blockquote><i>If distributed proportionally</i></blockquote>\
              <p>Why would it?</p>\
-             <blockquote>&gt; plain quote</blockquote>\
+             <blockquote>plain quote</blockquote>\
              <p>Try:</p>\
              <pre><code>  let x = 1;\n  x &lt; 2\n</code></pre>\
              <p>and then <a href=\"https://example.com/a?b=1&amp;c=2\" rel=\"noopener noreferrer nofollow\">this</a>.</p>"
@@ -399,6 +446,57 @@ mod tests {
         // Relative links resolve against HN.
         assert!(comment_html("see <a href=\"item?id=5\">this</a>")
             .contains("href=\"https://news.ycombinator.com/item?id=5\""));
+    }
+
+    #[test]
+    fn quotes_lose_their_leading_markers_and_nothing_else() {
+        let cases = [
+            // HN's plain-text quoting, with or without a space, in italics.
+            ("&gt; plain", "<blockquote>plain</blockquote>"),
+            ("&gt;no space", "<blockquote>no space</blockquote>"),
+            (
+                "<i>&gt;in italics</i>",
+                "<blockquote><i>in italics</i></blockquote>",
+            ),
+            (
+                "<i>&gt; in italics</i>",
+                "<blockquote><i>in italics</i></blockquote>",
+            ),
+            (
+                "<i>&gt;</i> marker alone in italics",
+                "<blockquote>marker alone in italics</blockquote>",
+            ),
+            // A quote of a quote nests, however the markers are spaced.
+            (
+                "&gt;&gt; nested",
+                "<blockquote><blockquote>nested</blockquote></blockquote>",
+            ),
+            (
+                "&gt; &gt;nested",
+                "<blockquote><blockquote>nested</blockquote></blockquote>",
+            ),
+            (
+                "&gt;&gt;&gt;&gt;&gt; deep",
+                "<blockquote><blockquote><blockquote>deep</blockquote></blockquote></blockquote>",
+            ),
+            // Only the markers at the start go.
+            ("&gt; a &gt; b", "<blockquote>a &gt; b</blockquote>"),
+            ("a &gt; b", "<p>a &gt; b</p>"),
+            ("<i>a</i> &gt; b", "<p><i>a</i> &gt; b</p>"),
+            // Not quotes: a comparison, a lone marker.
+            ("&gt;= 5 items", "<p>&gt;= 5 items</p>"),
+            ("&gt;", "<p>&gt;</p>"),
+            // Code keeps every ">", even at the start of a line or a block.
+            (
+                "&gt; quoted<p><pre><code>&gt; prompt\n$ ls &gt; out\n</code></pre>after",
+                "<blockquote>quoted</blockquote>\
+                 <pre><code>&gt; prompt\n$ ls &gt; out\n</code></pre>\
+                 <p>after</p>",
+            ),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(comment_html(raw), want, "for {raw:?}");
+        }
     }
 
     #[test]

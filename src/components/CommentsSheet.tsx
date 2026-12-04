@@ -562,7 +562,7 @@ export default function CommentsSheet({
               <div
                 key={i}
                 className="cs-sk-row"
-                style={{ paddingLeft: `calc(var(--cs-pad) + ${columnX(i % 3)}px)` }}
+                style={{ paddingLeft: `calc(var(--read-gutter) + ${columnX(i % 3)}px)` }}
               >
                 <div className="sk-line" style={{ width: 120 }} />
                 <div className="sk-line" style={{ width: "92%" }} />

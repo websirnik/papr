@@ -17,6 +17,16 @@ const decl = (decls: string, prop: string) => {
   const m = decls.match(new RegExp(`(?:^|[\\s;])${prop}\\s*:\\s*([^;]+);`));
   return m ? m[1].trim() : null;
 };
+/** What `prop` ends up as across every rule for exactly `selector`: the last
+ *  declaration wins, as in the cascade at equal specificity. */
+function cascaded(selector: string, prop: string): string | null {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let value: string | null = null;
+  for (const m of css.matchAll(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`, "g"))) {
+    value = decl(m[1].replace(/\/\*[\s\S]*?\*\//g, ""), prop) ?? value;
+  }
+  return value;
+}
 
 // ── colours ──
 type RGB = [number, number, number];
@@ -138,13 +148,34 @@ describe("comment header colours", () => {
 });
 
 describe("comment layout", () => {
-  it("top-level comments start at the sheet header's left padding", () => {
+  it("the thread sits in the article's reading column, its edge the article text's", () => {
+    // One column, declared once on the reader: the reading width and its side
+    // padding. Focus mode widens it there, for the article and comments alike.
+    expect(decl(rule(".reader"), "--read-col")).toBe("var(--reader-width, 680px)");
+    expect(decl(rule(".reader"), "--read-gutter")).toBe("56px");
+    expect(cascaded(".window.focus .reader", "--read-col")).toBe("720px");
+    expect(css).not.toMatch(/\.window\.focus \.article\s*\{[^}]*max-width/);
+
+    // The article: that width, centred, its text inset by the gutter.
+    expect(cascaded(".article", "max-width")).toBe("var(--read-col)");
+    expect(cascaded(".article", "margin")).toBe("0 auto");
+    expect(cascaded(".article", "padding")).toMatch(/^\S+ var\(--read-gutter\) \S+$/);
+
+    // The comments: the same width, centred the same way, and a top-level
+    // comment's text inset by the same gutter, replies by their depth on top.
+    expect(decl(rule(".cs-inner"), "max-width")).toBe("var(--read-col)");
+    expect(decl(rule(".cs-inner"), "margin")).toBe("0 auto");
+    expect(decl(rule(".cs-inner"), "padding")).toBeNull();
+    expect(decl(rule(".cm"), "padding")).toBe(
+      "7px var(--read-gutter) 7px calc(var(--read-gutter) + var(--x, 0px))",
+    );
+    expect(decl(rule(".cm-slot"), "width")).toBe("100%");
+    // Nothing narrows the comment text inside the column.
+    expect(decl(rule(".cm-body"), "max-width")).toBeNull();
+
+    // The header bar stays full width, on its own padding.
     expect(decl(rule(".cs-head"), "padding")).toMatch(/ var\(--cs-pad\)$/);
-    expect(decl(rule(".cm"), "padding")).toMatch(/ calc\(var\(--cs-pad\) \+ var\(--x, 0px\)\)$/);
-    // Not centred in a reading-width column (the old left gutter).
-    expect(rule(".cs-inner")).not.toMatch(/margin|max-width/);
-    // The text keeps a reading line length instead.
-    expect(decl(rule(".cm-body"), "max-width")).toMatch(/^\d+ch$/);
+    expect(rule(".cs-head")).not.toMatch(/--read-/);
   });
 
   it("the header summary drops what doesn't fit whole, never cut mid-word", () => {
