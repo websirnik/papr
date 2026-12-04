@@ -1,6 +1,7 @@
 // Pure thread logic for the reader's comments sheet (CommentsSheet.tsx):
 // flattening the nested tree into the rows the virtual list draws, collapse
-// counts, keyboard stepping, and what is new since the last visit.
+// counts, the "top-level only" reply mode, keyboard stepping, and what is new
+// since the last visit.
 
 import type { DiscussionComment, DiscussionRef } from "../types";
 
@@ -12,11 +13,18 @@ export interface ThreadRow {
   /** The comment's ancestors, outermost first, its parent last: one depth
    *  rail each, and clicking a rail collapses that ancestor. */
   ancestors: string[];
-  /** Collapsed: the comment shows as its header line alone. */
+  /** Collapsed: the comment shows as its header line alone, "[+N]". */
   collapsed: boolean;
   /** For a collapsed comment, how many replies it hides — all of its
-   *  descendants, shown as "(+N)"; 0 when expanded. */
+   *  descendants, the N of "[+N]"; 0 when expanded. */
   hidden: number;
+  /** Every reply under the comment, at any depth. */
+  descendants: number;
+  /** "Top-level only" mode: a top-level comment's reply button — its replies
+   *  hidden ("closed", "▸ 23 replies") or shown ("open", "▾ Hide replies").
+   *  null when there is no button: showing all replies, a reply, a comment
+   *  without replies, or a collapsed one. */
+  replies: "closed" | "open" | null;
 }
 
 /** Every comment in `comments`, replies included. */
@@ -26,29 +34,53 @@ export function countComments(comments: readonly DiscussionComment[]): number {
   return n;
 }
 
-/** The rows to draw: depth-first, a collapsed comment's replies left out. */
+/** The rows to draw: depth-first, a collapsed comment's replies left out.
+ *  With `openThreads` ("top-level only" mode) the replies of a top-level
+ *  comment are drawn only while its thread is open — then all of them,
+ *  collapsed comments among them still collapsed. */
 export function flattenThread(
   comments: readonly DiscussionComment[],
   collapsed: ReadonlySet<string>,
+  openThreads: ReadonlySet<string> | null = null,
 ): ThreadRow[] {
   const rows: ThreadRow[] = [];
   const walk = (list: readonly DiscussionComment[], ancestors: string[]) => {
     for (const comment of list) {
       const isCollapsed = collapsed.has(comment.id);
+      const descendants = countComments(comment.children);
+      const replies =
+        openThreads && ancestors.length === 0 && !isCollapsed && descendants > 0
+          ? openThreads.has(comment.id)
+            ? "open"
+            : "closed"
+          : null;
       rows.push({
         comment,
         depth: ancestors.length,
         ancestors,
         collapsed: isCollapsed,
-        hidden: isCollapsed ? countComments(comment.children) : 0,
+        hidden: isCollapsed ? descendants : 0,
+        descendants,
+        replies,
       });
-      if (!isCollapsed && comment.children.length > 0) {
+      if (!isCollapsed && replies !== "closed" && comment.children.length > 0) {
         walk(comment.children, [...ancestors, comment.id]);
       }
     }
   };
   walk(comments, []);
   return rows;
+}
+
+/** How many of `ids` are among `comments` and all their replies (the "· 3
+ *  new" of a closed thread's reply button). */
+export function countIn(
+  comments: readonly DiscussionComment[],
+  ids: ReadonlySet<string>,
+): number {
+  let n = 0;
+  for (const c of comments) n += (ids.has(c.id) ? 1 : 0) + countIn(c.children, ids);
+  return n;
 }
 
 /** Ids of the real comments in the thread (placeholders for deleted or dead
@@ -103,25 +135,58 @@ export function allCollapsed(
   return comments.length > 0 && comments.every((c) => collapsed.has(c.id));
 }
 
+/** What the sheet folds: the collapsed comments, and in "top-level only"
+ *  mode (`openThreads` non-null) the top-level threads whose replies show. */
+export interface Folding {
+  collapsed: ReadonlySet<string>;
+  openThreads: ReadonlySet<string> | null;
+}
+
+/** Whether the thread is folded as far as "Collapse all" folds it in this
+ *  mode, so the button offers "Expand all": showing all replies, every
+ *  top-level comment collapsed; top-level only, no thread open. */
+export function isAllFolded(comments: readonly DiscussionComment[], f: Folding): boolean {
+  if (!f.openThreads) return allCollapsed(comments, f.collapsed);
+  const open = f.openThreads;
+  return !comments.some((c) => c.children.length > 0 && open.has(c.id));
+}
+
+/** "Collapse all". Showing all replies: every top-level comment collapsed to
+ *  its line, replies collapsed before kept so. Top-level only: every thread
+ *  closed, each top-level comment shown in full again. */
+export function foldAll(comments: readonly DiscussionComment[], f: Folding): Folding {
+  if (!f.openThreads) return { collapsed: collapseAll(comments, f.collapsed), openThreads: null };
+  const top = new Set(comments.map((c) => c.id));
+  return {
+    collapsed: new Set([...f.collapsed].filter((id) => !top.has(id))),
+    openThreads: new Set(),
+  };
+}
+
+/** "Expand all": every comment expanded — and in top-level only mode every
+ *  thread opened. */
+export function unfoldAll(comments: readonly DiscussionComment[], f: Folding): Folding {
+  return {
+    collapsed: new Set(),
+    openThreads: f.openThreads
+      ? new Set(comments.filter((c) => c.children.length > 0).map((c) => c.id))
+      : null,
+  };
+}
+
 /** Nesting columns: each reply level starts one column right of its parent,
- *  at every depth. The first levels get a full column; deeper ones a narrow
- *  one, so a long back-and-forth keeps nesting without squeezing the text
- *  away. */
+ *  at every depth, header and body alike (as on HN). The first levels get a
+ *  full column; deeper ones a narrow one, so a long back-and-forth keeps
+ *  nesting without squeezing the text away. */
 const COLUMN_PX = 16;
 const NARROW_COLUMN_PX = 8;
 const FULL_COLUMNS = 8;
 
-/** Where nesting level `depth` starts, from the thread's left edge: a
- *  comment's header and its own rail, which flanks its body and replies. */
+/** Where nesting level `depth` starts, from the thread's left edge. */
 export function columnX(depth: number): number {
   return depth <= FULL_COLUMNS
     ? depth * COLUMN_PX
     : FULL_COLUMNS * COLUMN_PX + (depth - FULL_COLUMNS) * NARROW_COLUMN_PX;
-}
-
-/** The width of level `depth`'s column, which its rail fills. */
-export function columnWidth(depth: number): number {
-  return columnX(depth + 1) - columnX(depth);
 }
 
 /** The row j/k (or n/p, with `topLevel`) moves to from row `from` (−1 when

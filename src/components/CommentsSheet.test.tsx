@@ -3,24 +3,28 @@
 // The comments sheet against a real 349-comment Hacker News thread
 // (src/test/hnFixture.ts), rendered in a DOM with the real virtual list:
 //   1. threading — every reply sits under its parent at its depth, as in
-//      HN's own tree (Algolia's nesting), with one rail per ancestor;
-//   2. collapsing — a header or rail click (or Enter) folds a comment and its
-//      whole subtree to one line with "(+N)", and back; collapse all / expand
-//      all; and the collapsed state survives virtual scrolling and closing
-//      and reopening the sheet.
+//      HN's own tree (Algolia's nesting), indented by depth (no rails);
+//   2. collapsing — the header line "author time [–]" (click or Enter) folds
+//      a comment and its whole subtree to "author time [+N]", and back;
+//      collapse all / expand all; surviving virtual scrolling and closing and
+//      reopening the sheet;
+//   3. "top-level only" — only the top level drawn, each thread behind a
+//      "▸ 23 replies · 3 new" button that opens all of it; Enter, collapse
+//      all / expand all, the header switch, and the setting persisting.
 //
 // jsdom has no layout, so the geometry the virtualizer reads is stubbed: the
 // list's height (`viewportPx`), each row's height, and scrolling.
 
 import { QueryClient, QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
 import i18n from "../i18n";
-import { columnX } from "../lib/discussion";
+import { columnX, commentIds } from "../lib/discussion";
 import { useUi } from "../store";
 import { hnAncestors, hnDescendants, hnPlaces, realThread } from "../test/hnFixture";
-import type { DiscussionRef, DiscussionView } from "../types";
+import type { DiscussionComment, DiscussionRef, DiscussionView } from "../types";
 import CommentsSheet from "./CommentsSheet";
 
 // Node's own (experimental) `localStorage` global shadows jsdom's and is
@@ -114,7 +118,9 @@ beforeAll(async () => {
 afterAll(() => restore.reverse().forEach((undo) => undo()));
 beforeEach(() => {
   viewportPx = 100_000; // tall enough for all 349 rows
-  useUi.setState({ commentsCollapsed: {} });
+  useUi.setState({ commentsCollapsed: {}, commentsOpenThreads: {} });
+  useUi.getState().setPref({ commentReplies: "all" });
+  vi.mocked(api.discussionSeen).mockResolvedValue(null);
 });
 afterEach(cleanup);
 
@@ -155,27 +161,29 @@ const mount = () =>
 
 // ── reading the DOM ──
 const TOTAL = hnPlaces.size;
+const TOP = realThread.comments.map((c) => c.id);
 const rowsInDom = () => [...document.querySelectorAll<HTMLElement>("article.cm")];
 const idsInDom = () => rowsInDom().map((el) => el.dataset.id!);
 const row = (id: string) => document.querySelector<HTMLElement>(`article.cm[data-id="${id}"]`);
 const head = (id: string) => row(id)!.querySelector<HTMLButtonElement>(":scope > .cm-head")!;
-const ownRail = (id: string) =>
-  row(id)!.querySelector<HTMLButtonElement>(":scope > .cm-main > .cm-rail.own")!;
-const railIn = (rowId: string, owner: string) =>
-  row(rowId)!.querySelector<HTMLButtonElement>(`:scope > .cm-rail[data-owner="${owner}"]`)!;
-const badge = (id: string) => row(id)?.querySelector(".cm-hidden")?.textContent ?? null;
+/** The header's "[–]" or "[+N]". */
+const toggleOf = (id: string) => row(id)?.querySelector(".cm-toggle")?.textContent ?? null;
+/** A top-level comment's reply button, in top-level only mode. */
+const repliesOf = (id: string) =>
+  row(id)?.querySelector<HTMLButtonElement>(":scope > .cm-replies") ?? null;
 const current = () => document.querySelector<HTMLElement>("article.cm.current")?.dataset.id;
+const switchButton = () => document.querySelector<HTMLButtonElement>(".cs-switch")!;
 
-/** HN's descendants of `id`, straight from Algolia's tree. */
-const descendantsOf = (id: string) =>
-  [...hnPlaces.keys()].filter((other) => hnAncestors(other).includes(id));
-const authors = new Map<string, string | null>();
-(function walk(list: typeof realThread.comments) {
+const byId = new Map<string, DiscussionComment>();
+(function walk(list: readonly DiscussionComment[]) {
   for (const c of list) {
-    authors.set(c.id, c.author);
+    byId.set(c.id, c);
     walk(c.children);
   }
 })(realThread.comments);
+/** HN's descendants of `id`, straight from Algolia's tree. */
+const descendantsOf = (id: string) =>
+  [...hnPlaces.keys()].filter((other) => hnAncestors(other).includes(id));
 /** A comment at `depth` with at least `min` replies under it (one with an
  *  author: the flagged placeholder gets a test of its own). */
 function pick(depth: number, min: number, skip: string[] = []): string {
@@ -183,7 +191,7 @@ function pick(depth: number, min: number, skip: string[] = []): string {
     if (
       place.depth === depth &&
       hnDescendants.get(id)! >= min &&
-      authors.get(id) &&
+      byId.get(id)!.author &&
       !skip.includes(id)
     )
       return id;
@@ -197,33 +205,51 @@ const click = (el: Element) => act(async () => void fireEvent.click(el));
 const key = (k: string) =>
   act(async () => void fireEvent.keyDown(document.activeElement ?? document.body, { key: k }));
 const focus = (el: HTMLElement) => act(async () => el.focus());
+/** Scroll the list to `top` and let it come to rest: the virtualizer counts
+ *  a scroll as ongoing until 150ms pass without another. */
 function scrollList(top: number) {
   const list = document.querySelector(".cs-list")!;
   return act(async () => {
     list.scrollTop = top;
     fireEvent.scroll(list);
+    await new Promise((done) => setTimeout(done, 160));
   });
 }
+const listBottom = () => {
+  const list = document.querySelector(".cs-list")!;
+  return list.scrollHeight - list.clientHeight;
+};
 
-/** Asserts `id` is folded to its header line, "(+N)" counting the comments
+/** Asserts `id` is folded to its header line, "[+N]" counting the comments
  *  HN has under it, none of which are drawn. */
 function expectCollapsed(id: string) {
   const below = descendantsOf(id);
   const el = row(id)!;
   expect(el.classList.contains("collapsed")).toBe(true);
-  expect(badge(id)).toBe(`(+${below.length})`);
+  expect(toggleOf(id)).toBe(`[+${below.length}]`);
   expect(head(id).getAttribute("aria-expanded")).toBe("false");
-  expect(el.querySelector(".cm-main, .cm-body")).toBeNull();
+  expect(el.querySelector(".cm-body, .cm-replies")).toBeNull();
   for (const d of below) expect(row(d)).toBeNull();
 }
-/** Asserts `id` is open again, with its body and (all rows being drawn) its
- *  whole subtree back under it. */
+/** Asserts `id` is expanded: "[–]" and its text. */
 function expectExpanded(id: string) {
   const el = row(id)!;
   expect(el.classList.contains("collapsed")).toBe(false);
-  expect(badge(id)).toBeNull();
+  expect(toggleOf(id)).toBe("[–]");
   expect(head(id).getAttribute("aria-expanded")).toBe("true");
-  expect(el.querySelector(":scope > .cm-main")).not.toBeNull();
+  if (byId.get(id)!.html) expect(el.querySelector(":scope > .cm-body")).not.toBeNull();
+}
+/** Asserts the drawn rows put each comment under its parent at its depth. */
+function expectHnTree(els: HTMLElement[]) {
+  const path: string[] = [];
+  for (const el of els) {
+    const id = el.dataset.id!;
+    const depth = Number(el.getAttribute("aria-level")) - 1;
+    expect(depth).toBeLessThanOrEqual(path.length); // never skips a level
+    path.length = depth;
+    expect({ id, parent: path.at(-1) ?? null, depth }).toEqual({ id, ...hnPlaces.get(id) });
+    path.push(id);
+  }
 }
 
 describe("threading", () => {
@@ -236,33 +262,32 @@ describe("threading", () => {
 
     // Read the tree back off the screen: each row's level (aria-level) and
     // the row order give its parent — the nearest row above it one level up.
-    const path: string[] = [];
+    expectHnTree(rows);
     let deepest = 0;
     for (const el of rows) {
       const id = el.dataset.id!;
       const depth = Number(el.getAttribute("aria-level")) - 1;
-      expect(depth).toBeLessThanOrEqual(path.length); // never skips a level
-      path.length = depth;
-      expect({ id, parent: path.at(-1) ?? null, depth }).toEqual({ id, ...hnPlaces.get(id) });
-      path.push(id);
       deepest = Math.max(deepest, depth);
-
-      // One rail per ancestor, outermost first, each collapsing that
-      // ancestor; then the comment's own rail beside its body.
-      const rails = [...el.querySelectorAll<HTMLElement>(":scope > .cm-rail")];
-      expect(rails.map((r) => r.dataset.owner)).toEqual(hnAncestors(id));
-      expect(ownRail(id).dataset.owner).toBe(id);
-
-      // Indented one column further than its parent, at any depth.
+      // Header and text indented together, one column further than the
+      // parent at any depth: 16px a level, 8px past depth 8.
       const x = parseFloat(el.style.getPropertyValue("--x"));
       expect(x).toBe(columnX(depth));
       const parent = hnPlaces.get(id)!.parent;
-      if (parent) expect(x).toBeGreaterThan(parseFloat(row(parent)!.style.getPropertyValue("--x")));
+      if (parent) {
+        const step = x - parseFloat(row(parent)!.style.getPropertyValue("--x"));
+        expect(step).toBe(depth <= 8 ? 16 : 8);
+      }
+      // HN's header line: author, time, then the toggle.
+      const parts = [...head(id).children].map((c) => c.className.split(" ")[0]);
+      expect(parts.at(-1)).toBe("cm-toggle");
+      expect(parts).toContain("cm-time");
     }
     expect(deepest).toBe(12);
     // Top level in HN's ranking order, as the thread lists it.
     expect(rows.filter((el) => el.getAttribute("aria-level") === "1").map((el) => el.dataset.id))
-      .toEqual(realThread.comments.map((c) => c.id));
+      .toEqual(TOP);
+    // No depth rails.
+    expect(document.querySelector(".cm-rail, .cm-main")).toBeNull();
   });
 
   it("keeps a flagged comment's replies under its placeholder", async () => {
@@ -270,18 +295,22 @@ describe("threading", () => {
     const flagged = "50745681";
     expect(row(flagged)!.classList.contains("gone")).toBe(true);
     expect(head(flagged).textContent).toContain("[dead]");
+    expect(toggleOf(flagged)).toBe("[–]");
     const below = descendantsOf(flagged);
     expect(below).toHaveLength(8);
-    for (const d of below) expect(railIn(d, flagged)).not.toBeNull();
+    const ids = idsInDom();
+    const at = ids.indexOf(flagged);
+    expect(new Set(ids.slice(at + 1, at + 1 + below.length))).toEqual(new Set(below));
   });
 });
 
-describe("collapsing", () => {
-  it("a header click folds the comment and its subtree to one line with (+N); again restores it", async () => {
+describe("collapsing with [–] / [+N]", () => {
+  it("a header click folds the comment and its subtree to one line with [+N]; again restores it", async () => {
     mount();
     const id = pick(1, 5);
     const below = descendantsOf(id);
     const parent = hnPlaces.get(id)!.parent!;
+    expectExpanded(id);
 
     await click(head(id));
     expectCollapsed(id);
@@ -292,43 +321,22 @@ describe("collapsing", () => {
     expectExpanded(id);
     expect(rowsInDom()).toHaveLength(TOTAL);
     for (const d of below) expect(row(d)).not.toBeNull();
-    expect(document.querySelector(".cm-hidden")).toBeNull();
+    expect([...document.querySelectorAll(".cm-toggle")].every((t) => t.textContent === "[–]"))
+      .toBe(true);
   });
 
-  it("a leaf folds too, hiding nothing: (+0)", async () => {
+  it("clicking the [–] itself toggles too; a leaf reads [+0]", async () => {
     mount();
-    const leaf = [...hnDescendants].find(([id, n]) => n === 0 && hnPlaces.get(id)!.depth > 0)![0];
-    await click(head(leaf));
-    expectCollapsed(leaf);
-    expect(badge(leaf)).toBe("(+0)");
-  });
-
-  it("a rail click collapses the comment it belongs to, beside its body or any reply under it", async () => {
-    mount();
-    // Its own rail, beside its body.
-    const id = pick(1, 5);
-    expect(ownRail(id).getAttribute("aria-label")).toBe(`Collapse ${authors.get(id)}'s comment`);
-    await click(ownRail(id));
+    const id = pick(2, 2);
+    await click(row(id)!.querySelector(".cm-toggle")!);
     expectCollapsed(id);
-    await click(head(id));
+    await click(row(id)!.querySelector(".cm-toggle")!);
     expectExpanded(id);
 
-    // The same comment's rail as it runs beside a reply far below it.
-    const deep = [...hnPlaces].find(([, p]) => p.depth === 12)![0];
-    const [top, second] = hnAncestors(deep);
-    await click(railIn(deep, second));
-    expectCollapsed(second);
-    expect(row(deep)).toBeNull();
-    await click(head(second));
-    expectExpanded(second);
-    expect(row(deep)).not.toBeNull();
-
-    // And the outermost rail folds the whole top-level thread.
-    await click(railIn(deep, top));
-    expectCollapsed(top);
-    await click(head(top));
-    expectExpanded(top);
-    expect(rowsInDom()).toHaveLength(TOTAL);
+    const leaf = [...hnDescendants].find(([c, n]) => n === 0 && hnPlaces.get(c)!.depth > 0)![0];
+    await click(head(leaf));
+    expectCollapsed(leaf);
+    expect(toggleOf(leaf)).toBe("[+0]");
   });
 
   it("Enter collapses and restores the comment under the keyboard cursor", async () => {
@@ -345,15 +353,16 @@ describe("collapsing", () => {
 
     // j steps into the replies; Enter folds the one it is on.
     const reply = pick(1, 3);
-    const rows = idsInDom();
-    await focus(head(rows[rows.indexOf(reply) - 1])); // Tab to the row above
-    expect(current()).toBe(rows[rows.indexOf(reply) - 1]);
+    const ids = idsInDom();
+    const above = ids[ids.indexOf(reply) - 1];
+    await focus(head(above)); // Tab to the row above
+    expect(current()).toBe(above);
     await key("j");
     expect(current()).toBe(reply);
     expect(document.activeElement).toBe(document.body); // the cursor moved on
     await key("Enter");
     expectCollapsed(reply);
-    expectExpanded(rows[rows.indexOf(reply) - 1]);
+    expectExpanded(above);
     await key("Enter");
     expectExpanded(reply);
 
@@ -365,19 +374,19 @@ describe("collapsing", () => {
     expectExpanded(reply);
   });
 
-  it("collapse all leaves each top-level comment with its (+N); expand all restores everything", async () => {
+  it("collapse all leaves each top-level comment at [+N]; expand all restores everything", async () => {
     mount();
     const reply = pick(2, 1);
     await click(head(reply));
 
     await click(screen.getByText("Collapse all"));
-    expect(idsInDom()).toEqual(realThread.comments.map((c) => c.id));
-    for (const c of realThread.comments) expectCollapsed(c.id);
+    expect(idsInDom()).toEqual(TOP);
+    for (const id of TOP) expectCollapsed(id);
     expect(screen.queryByText("Collapse all")).toBeNull();
 
     await click(screen.getByText("Expand all"));
     expect(rowsInDom()).toHaveLength(TOTAL);
-    expect(document.querySelector(".cm-hidden")).toBeNull();
+    expect(document.querySelector(".cm.collapsed")).toBeNull();
     expectExpanded(reply); // expand all means all, the reply folded before too
     expect(screen.getByText("Collapse all")).not.toBeNull();
   });
@@ -395,7 +404,9 @@ describe("collapsing", () => {
     // Far down: the collapsed row is gone from the DOM; fold one there too.
     await scrollList(ROW_PX * 200);
     expect(row(topId)).toBeNull();
-    const farId = idsInDom().find((id) => hnDescendants.get(id)! >= 1 && !descendantsOf(topId).includes(id))!;
+    const farId = idsInDom().find(
+      (id) => hnDescendants.get(id)! >= 1 && !descendantsOf(topId).includes(id),
+    )!;
     expect(farId).toBeDefined();
     await click(head(farId));
     expectCollapsed(farId);
@@ -438,5 +449,172 @@ describe("collapsing", () => {
     await click(head(id));
     expectExpanded(id);
     expectCollapsed(other);
+  });
+});
+
+describe("top-level only", () => {
+  /** "▸ 23 replies" for a top-level comment, as HN counts them. */
+  const closedLabel = (id: string, fresh = 0) => {
+    const n = hnDescendants.get(id)!;
+    return `▸${n} ${n === 1 ? "reply" : "replies"}${fresh ? ` · ${fresh} new` : ""}`;
+  };
+  const withReplies = TOP.filter((id) => hnDescendants.get(id)! > 0);
+
+  it("draws only the top level, each with a reply button counting every reply", async () => {
+    mount();
+    await click(switchButton());
+    expect(switchButton().getAttribute("aria-checked")).toBe("true");
+    expect(useUi.getState().prefs.commentReplies).toBe("top");
+
+    expect(idsInDom()).toEqual(TOP);
+    expect(rowsInDom().every((el) => el.getAttribute("aria-level") === "1")).toBe(true);
+    for (const id of TOP) {
+      expectExpanded(id); // each in full
+      const button = repliesOf(id);
+      if (hnDescendants.get(id)! > 0) {
+        expect(button!.textContent).toBe(closedLabel(id));
+        expect(button!.getAttribute("aria-expanded")).toBe("false");
+      } else {
+        expect(button).toBeNull();
+      }
+    }
+    expect(withReplies.length).toBeGreaterThan(10);
+  });
+
+  it("adds the thread's new replies to its button", async () => {
+    const thread = pick(0, 5);
+    // Seen last time: everything but three of this thread's replies.
+    const fresh = descendantsOf(thread).filter((id) => !byId.get(id)!.gone).slice(0, 3);
+    const seen = commentIds(realThread.comments).filter((id) => !fresh.includes(id));
+    vi.mocked(api.discussionSeen).mockResolvedValue(seen);
+    useUi.getState().setPref({ commentReplies: "top" });
+    mount();
+    await waitFor(() => expect(repliesOf(thread)!.textContent).toBe(closedLabel(thread, 3)));
+    for (const id of withReplies) {
+      if (id !== thread) expect(repliesOf(id)!.textContent).toBe(closedLabel(id));
+    }
+  });
+
+  it("a reply button opens the whole thread, [–] states kept, and hides it again", async () => {
+    useUi.getState().setPref({ commentReplies: "top" });
+    mount();
+    const thread = pick(0, 5);
+    const below = descendantsOf(thread);
+
+    await click(repliesOf(thread)!);
+    expect(repliesOf(thread)!.textContent).toBe("▾Hide replies");
+    expect(repliesOf(thread)!.getAttribute("aria-expanded")).toBe("true");
+    expect(rowsInDom()).toHaveLength(TOP.length + below.length);
+    for (const id of below) expect(row(id)).not.toBeNull();
+    expectHnTree(rowsInDom()); // all levels, each under its parent
+    // Replies carry no buttons of their own.
+    expect(below.some((id) => repliesOf(id))).toBe(false);
+
+    // Fold a reply inside; hiding and reopening the thread keeps it folded.
+    const reply = below.find((id) => hnDescendants.get(id)! > 0)!;
+    await click(head(reply));
+    expectCollapsed(reply);
+    await click(repliesOf(thread)!);
+    expect(idsInDom()).toEqual(TOP);
+    expect(repliesOf(thread)!.textContent).toBe(closedLabel(thread));
+    await click(repliesOf(thread)!);
+    expectCollapsed(reply);
+    expect(rowsInDom()).toHaveLength(TOP.length + below.length - descendantsOf(reply).length);
+  });
+
+  it("Enter on a top-level comment opens and closes its thread", async () => {
+    useUi.getState().setPref({ commentReplies: "top" });
+    mount();
+    const thread = pick(0, 3);
+    await focus(head(thread));
+    expect(current()).toBe(thread);
+    await key("Enter");
+    expect(repliesOf(thread)!.getAttribute("aria-expanded")).toBe("true");
+    expectExpanded(thread);
+    for (const id of descendantsOf(thread)) expect(row(id)).not.toBeNull();
+    // j moves into the thread; Enter on a reply is its own [–].
+    await key("j");
+    const reply = current()!;
+    expect(hnPlaces.get(reply)!.parent).toBe(thread);
+    await key("Enter");
+    expect(toggleOf(reply)).toMatch(/^\[\+\d+\]$/);
+    // Back on the top-level comment, Enter closes the thread.
+    await key("k");
+    await key("Enter");
+    expect(idsInDom()).toEqual(TOP);
+  });
+
+  it("open threads stay open through virtual scrolling, closing and reopening, and a remount", async () => {
+    viewportPx = 600;
+    useUi.getState().setPref({ commentReplies: "top" });
+    const first = mount();
+    const thread = withReplies.find((id) => idsInDom().includes(id))!;
+    await click(repliesOf(thread)!);
+    const open = TOP.length + descendantsOf(thread).length;
+    expect(document.querySelector<HTMLElement>(".cs-inner")!.style.height).toBe(
+      `${open * ROW_PX}px`,
+    );
+
+    await scrollList(listBottom());
+    expect(row(thread)).toBeNull(); // scrolled out of the virtual window
+    await scrollList(0);
+    expect(repliesOf(thread)!.textContent).toBe("▾Hide replies");
+    expect(row(descendantsOf(thread)[0])).not.toBeNull();
+
+    await key("Escape");
+    expect(rowsInDom()).toHaveLength(0);
+    await click(document.querySelector(".cs-peek-open")!);
+    expect(repliesOf(thread)!.textContent).toBe("▾Hide replies");
+
+    first.unmount();
+    mount();
+    expect(repliesOf(thread)!.textContent).toBe("▾Hide replies");
+    expect(row(descendantsOf(thread)[0])).not.toBeNull();
+  });
+
+  it("collapse all closes every thread; expand all opens them all", async () => {
+    useUi.getState().setPref({ commentReplies: "top" });
+    mount();
+    expect(screen.getByText("Expand all")).not.toBeNull(); // nothing open yet
+    const thread = pick(0, 5);
+    await click(repliesOf(thread)!);
+    await click(head(TOP[0])); // a top-level comment folded to its line
+
+    await click(screen.getByText("Collapse all"));
+    expect(idsInDom()).toEqual(TOP);
+    for (const id of TOP) expectExpanded(id); // each top-level comment in full
+    for (const id of withReplies) expect(repliesOf(id)!.textContent).toBe(closedLabel(id));
+
+    await click(screen.getByText("Expand all"));
+    expect(rowsInDom()).toHaveLength(TOTAL);
+    expectHnTree(rowsInDom());
+    for (const id of withReplies) expect(repliesOf(id)!.textContent).toBe("▾Hide replies");
+    expect(screen.getByText("Collapse all")).not.toBeNull();
+  });
+
+  it("the header switch mirrors the setting, both ways", async () => {
+    mount();
+    expect(switchButton().getAttribute("aria-checked")).toBe("false");
+    await click(switchButton());
+    expect(useUi.getState().prefs.commentReplies).toBe("top");
+    expect(idsInDom()).toEqual(TOP);
+    // Settings › Reading › Comment replies sets the same preference.
+    await act(async () => useUi.getState().setPref({ commentReplies: "all" }));
+    expect(switchButton().getAttribute("aria-checked")).toBe("false");
+    expect(rowsInDom()).toHaveLength(TOTAL);
+  });
+
+  it("the setting persists across launches", async () => {
+    useUi.getState().setPref({ commentReplies: "top" });
+    expect(localStorage.getItem("pref.commentReplies")).toBe("top");
+    vi.resetModules();
+    const relaunched = await import("../store");
+    expect(relaunched.useUi.getState().prefs.commentReplies).toBe("top");
+
+    // A corrupt stored value falls back to the default.
+    localStorage.setItem("pref.commentReplies", "sideways");
+    vi.resetModules();
+    const again = await import("../store");
+    expect(again.useUi.getState().prefs.commentReplies).toBe("all");
   });
 });

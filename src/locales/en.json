@@ -238,8 +238,13 @@
     "hide": "Hide comments (Esc)",
     "collapseAll": "Collapse all",
     "expandAll": "Expand all",
-    "collapseThread": "Collapse this thread",
-    "collapseComment": "Collapse {{author}}'s comment",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "topLevel": "Top-level",
+    "topLevelHint": "Show only top-level comments, each thread's replies behind a button",
+    "replies_one": "{{count}} reply",
+    "replies_other": "{{count}} replies",
+    "hideReplies": "Hide replies",
     "deleted": "[deleted]",
     "dead": "[dead]",
     "opHint": "Posted the story"
@@ -356,7 +361,11 @@
       "linkTargetInApp": "In-app browser",
       "linkTargetExternal": "External browser",
       "commentsPeek": "Comments bar",
-      "commentsPeekDesc": "Under Hacker News stories, a slim bar with the comment count. C or the comments button opens the thread either way"
+      "commentsPeekDesc": "Under Hacker News stories, a slim bar with the comment count. C or the comments button opens the thread either way",
+      "commentReplies": "Comment replies",
+      "commentRepliesDesc": "Show every reply nested under its comment, or only the top-level comments with a button that opens each thread",
+      "commentRepliesAll": "Show all",
+      "commentRepliesTop": "Top-level only"
     },
     "subscriptions": {
       "searchPlaceholder": "Search feeds…",

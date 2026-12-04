@@ -782,6 +782,20 @@ function ReadingSection() {
             onChange={(v) => setPref({ commentsPeek: v })}
           />
         </Row>
+        <Row
+          label={t("settings.reading.commentReplies")}
+          desc={t("settings.reading.commentRepliesDesc")}
+        >
+          <Segmented
+            value={prefs.commentReplies}
+            options={[
+              { value: "all", label: t("settings.reading.commentRepliesAll") },
+              { value: "top", label: t("settings.reading.commentRepliesTop") },
+            ]}
+            onChange={(v) => setPref({ commentReplies: v })}
+            aria-label={t("settings.reading.commentReplies")}
+          />
+        </Row>
       </div>
     </>
   );

@@ -4,16 +4,19 @@ import type { DiscussionComment } from "../types";
 import {
   allCollapsed,
   collapseAll,
-  columnWidth,
   columnX,
   commentIds,
   countComments,
+  countIn,
   flattenThread,
+  foldAll,
+  isAllFolded,
   isThreadPage,
   newSince,
   stepRow,
   threadPageUrl,
   toggleCollapsed,
+  unfoldAll,
 } from "./discussion";
 
 function c(
@@ -48,20 +51,21 @@ describe("flattenThread", () => {
     expect(ids(rows)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
     expect(rows.map((r) => r.depth)).toEqual([0, 1, 2, 1, 0, 0, 1]);
     expect(rows[2].ancestors).toEqual(["1", "2"]);
-    expect(rows.every((r) => !r.collapsed && r.hidden === 0)).toBe(true);
+    expect(rows.every((r) => !r.collapsed && r.hidden === 0 && r.replies === null)).toBe(true);
+    expect(rows.map((r) => r.descendants)).toEqual([3, 1, 0, 0, 0, 1, 0]);
   });
 
   it("hides a collapsed comment's whole subtree and counts its descendants", () => {
     const rows = flattenThread(thread, new Set(["1"]));
     expect(ids(rows)).toEqual(["1", "5", "6", "7"]);
     expect(rows[0].collapsed).toBe(true);
-    // "(+3)": 2, 3 and 4 are hidden under it.
+    // "[+3]": 2, 3 and 4 are hidden under it.
     expect(rows[0].hidden).toBe(3);
     // A collapsed reply hides its own subtree only.
     const mid = flattenThread(thread, new Set(["2"]));
     expect(ids(mid)).toEqual(["1", "2", "4", "5", "6", "7"]);
     expect(mid[1].hidden).toBe(1);
-    // A collapsed leaf folds to its header line, hiding nothing: "(+0)".
+    // A collapsed leaf folds to its header line, hiding nothing: "[+0]".
     const leaf = flattenThread(thread, new Set(["3", "5"]));
     expect(leaf.find((r) => r.comment.id === "3")).toMatchObject({ collapsed: true, hidden: 0 });
     expect(leaf.find((r) => r.comment.id === "5")).toMatchObject({ collapsed: true, hidden: 0 });
@@ -98,17 +102,79 @@ describe("collapsing", () => {
   });
 });
 
+describe("top-level only", () => {
+  it("draws the top level alone, each thread behind its reply button", () => {
+    const rows = flattenThread(thread, new Set(), new Set());
+    expect(ids(rows)).toEqual(["1", "5", "6"]);
+    // "▸ 3 replies" counts every reply, not just the direct ones.
+    expect(rows.map((r) => [r.replies, r.descendants])).toEqual([
+      ["closed", 3],
+      [null, 0],
+      ["closed", 1],
+    ]);
+  });
+
+  it("an open thread shows all its replies, collapsed ones still collapsed", () => {
+    const open = flattenThread(thread, new Set(), new Set(["1"]));
+    expect(ids(open)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(open[0].replies).toBe("open");
+    expect(open.slice(1, 4).every((r) => r.replies === null)).toBe(true);
+    const folded = flattenThread(thread, new Set(["2"]), new Set(["1"]));
+    expect(ids(folded)).toEqual(["1", "2", "4", "5", "6"]);
+    expect(folded[1]).toMatchObject({ collapsed: true, hidden: 1 });
+  });
+
+  it("a collapsed top-level comment is its [+N] line, no button", () => {
+    const rows = flattenThread(thread, new Set(["1"]), new Set(["1"]));
+    expect(ids(rows)).toEqual(["1", "5", "6"]);
+    expect(rows[0]).toMatchObject({ collapsed: true, hidden: 3, replies: null });
+  });
+
+  it("counts the new replies in a thread", () => {
+    expect(countIn(thread[0].children, new Set(["3", "4", "5"]))).toBe(2);
+    expect(countIn(thread, new Set())).toBe(0);
+  });
+});
+
+describe("collapse all / expand all", () => {
+  it("showing all replies: folds the top level, then expands everything", () => {
+    const f = { collapsed: new Set(["3"]), openThreads: null };
+    expect(isAllFolded(thread, f)).toBe(false);
+    const folded = foldAll(thread, f);
+    expect([...folded.collapsed].sort()).toEqual(["1", "3", "5", "6"]);
+    expect(folded.openThreads).toBeNull();
+    expect(isAllFolded(thread, folded)).toBe(true);
+    const all = unfoldAll(thread, folded);
+    expect(all.collapsed.size).toBe(0);
+    expect(all.openThreads).toBeNull();
+  });
+
+  it("top-level only: closes every thread, then opens every thread", () => {
+    const f = { collapsed: new Set(["1", "3"]), openThreads: new Set(["6"]) };
+    expect(isAllFolded(thread, f)).toBe(false);
+    const folded = foldAll(thread, f);
+    // Every top-level comment readable again; replies keep their state.
+    expect([...folded.collapsed]).toEqual(["3"]);
+    expect(folded.openThreads!.size).toBe(0);
+    expect(isAllFolded(thread, folded)).toBe(true);
+    expect(ids(flattenThread(thread, folded.collapsed, folded.openThreads))).toEqual(["1", "5", "6"]);
+    const all = unfoldAll(thread, folded);
+    expect([...all.openThreads!].sort()).toEqual(["1", "6"]);
+    expect(all.collapsed.size).toBe(0);
+    expect(flattenThread(thread, all.collapsed, all.openThreads)).toHaveLength(7);
+  });
+});
+
 describe("columns", () => {
   it("indent every depth one step further than its parent", () => {
     let prev = -1;
     for (let depth = 0; depth <= 40; depth++) {
       expect(columnX(depth)).toBeGreaterThan(prev);
-      expect(columnWidth(depth)).toBe(columnX(depth + 1) - columnX(depth));
-      expect(columnWidth(depth)).toBeGreaterThanOrEqual(8);
+      // 16px a level to depth 8, then 8px.
+      if (depth > 0) expect(columnX(depth) - prev).toBe(depth <= 8 ? 16 : 8);
       prev = columnX(depth);
     }
     expect(columnX(0)).toBe(0);
-    expect(columnX(1)).toBe(16);
   });
 });
 
@@ -147,6 +213,20 @@ describe("a real HN thread", () => {
       }
       expect(j - i - 1).toBe(hnDescendants.get(row.comment.id));
     });
+  });
+
+  it("top-level only lists its top level, and with every thread open the same tree", () => {
+    const top = flattenThread(realThread.comments, new Set(), new Set());
+    expect(ids(top)).toEqual(realThread.comments.map((c) => c.id));
+    for (const row of top) {
+      expect(row.descendants).toBe(hnDescendants.get(row.comment.id));
+      expect(row.replies).toBe(row.descendants > 0 ? "closed" : null);
+    }
+    const all = unfoldAll(realThread.comments, { collapsed: new Set(), openThreads: new Set() });
+    const open = flattenThread(realThread.comments, all.collapsed, all.openThreads);
+    expect(open.map((r) => [r.comment.id, r.depth, r.ancestors.at(-1) ?? null])).toEqual(
+      rows.map((r) => [r.comment.id, r.depth, r.ancestors.at(-1) ?? null]),
+    );
   });
 
   it("collapsing any comment hides exactly its descendants, and says how many", () => {

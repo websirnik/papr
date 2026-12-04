@@ -21,6 +21,10 @@
   --ink-2: #3A3733;
   --muted: #7A756C;
   --muted-2: #A8A39A;
+  /* Comment meta (author, time, [–]) in every theme: at least 4.5:1 on
+     --reader and on a selected row (src/lib/commentStyle.test.ts). Here
+     5.7:1 on --reader, 5.0:1 on a selected row. */
+  --cm-meta: #68635B;
   --hair: rgba(20, 18, 16, 0.08);
   --hair-strong: rgba(20, 18, 16, 0.14);
   --hover: rgba(20, 18, 16, 0.04);
@@ -108,6 +112,8 @@
   --ink-2: oklch(0.800 0.006 48);
   --muted: oklch(0.605 0.006 45);
   --muted-2: oklch(0.455 0.006 44);
+  /* comment meta: #9c9795 — 5.8:1 on --reader, 4.8:1 on a selected row */
+  --cm-meta: oklch(0.680 0.006 45);
   /* Hairlines do real work here — they're what makes the stepped panes read as
      crisp divisions rather than a soft blur, so they're a touch stronger. */
   --hair: rgba(246, 240, 238, 0.09);
@@ -176,6 +182,8 @@
   --ink-2: #3A3A3C;
   --muted: #6E6E73;
   --muted-2: #8E8E93;
+  /* comment meta: 6.0:1 on --reader, 5.1:1 on a selected row */
+  --cm-meta: #636368;
   --hair: rgba(60, 60, 67, 0.11);   /* cool-grey separators, macOS style */
   --hair-strong: rgba(60, 60, 67, 0.18);
   --hover: rgba(60, 60, 67, 0.05);
@@ -202,6 +210,8 @@
   --ink-2: #B9BDC5;
   --muted: #868B95;
   --muted-2: #5C616B;
+  /* comment meta: 6.1:1 on --reader, 4.6:1 on a selected row */
+  --cm-meta: #989DA7;
   --hair: rgba(220, 226, 235, 0.09);
   --hair-strong: rgba(220, 226, 235, 0.15);
   --hover: rgba(220, 226, 235, 0.05);
@@ -231,6 +241,8 @@
   --ink-2: #1A1A1A;
   --muted: #595959;                 /* still AA on white */
   --muted-2: #757575;
+  /* comment meta: 7.0:1 on --reader, 5.6:1 on a selected row */
+  --cm-meta: #595959;
   --hair: rgba(0, 0, 0, 0.22);      /* strong, defined dividers */
   --hair-strong: rgba(0, 0, 0, 0.40);
   --hover: rgba(0, 0, 0, 0.06);
@@ -255,6 +267,8 @@
   --ink-2: #E0E0E0;
   --muted: #B0B0B0;
   --muted-2: #8A8A8A;
+  /* comment meta: 9.7:1 on --reader, 6.9:1 on a selected row */
+  --cm-meta: #B0B0B0;
   --hair: rgba(255, 255, 255, 0.24);
   --hair-strong: rgba(255, 255, 255, 0.42);
   --hover: rgba(255, 255, 255, 0.08);
@@ -3059,6 +3073,9 @@ button { font-family: inherit; }
 }
 
 .comments-sheet {
+  /* The sheet's left content edge: the header's "155 comments" and every
+     top-level comment start here. */
+  --cs-pad: 18px;
   position: absolute;
   left: 0; right: 0; bottom: 0;
   z-index: 4;
@@ -3143,11 +3160,50 @@ button { font-family: inherit; }
   white-space: nowrap;
 }
 .cs-text-btn:hover { background: var(--hover); color: var(--ink); }
+/* "Top-level" switch: mirrors Settings › Reading › Comment replies. */
+.cs-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cs-switch:hover { background: var(--hover); color: var(--ink); }
+.cs-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cs-switch-track {
+  position: relative;
+  width: 22px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--hair-strong);
+  transition: background .15s;
+}
+.cs-switch-thumb {
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--reader);
+  box-shadow: 0 0 0 0.5px var(--hair-strong);
+  transition: transform .15s;
+}
+.cs-switch[aria-checked="true"] { color: var(--ink-2); }
+.cs-switch[aria-checked="true"] .cs-switch-track { background: var(--accent); }
+.cs-switch[aria-checked="true"] .cs-switch-thumb { transform: translateX(10px); }
+:root[data-reduce-motion="true"] .cs-switch-track,
+:root[data-reduce-motion="true"] .cs-switch-thumb { transition: none; }
 
 /* Open sheet: a grab handle and the header, then the thread. */
 .cs-head {
   flex-shrink: 0;
-  padding: 5px 12px 7px 18px;
+  padding: 5px 12px 7px var(--cs-pad);
   border-bottom: 1px solid var(--hair);
   cursor: grab;
   user-select: none;
@@ -3164,12 +3220,16 @@ button { font-family: inherit; }
 }
 .cs-head-row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .cs-head .tb-btn { width: 28px; height: 28px; }
+/* One line. What doesn't fit wraps onto a second line that is clipped away,
+   so an item ("updated 5h ago") shows whole or not at all, never cut. */
 .cs-summary {
   flex: 1;
   min-width: 0;
+  height: 20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 9px;
+  gap: 20px 9px;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -3181,11 +3241,9 @@ button { font-family: inherit; }
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-.cs-inner {
-  position: relative;
-  max-width: calc(var(--reader-width, 680px) + 80px);
-  margin: 0 auto;
-}
+/* Not centred: the thread starts at the sheet's left edge, as on HN, however
+   wide the reading area; the comment text keeps its own line length. */
+.cs-inner { position: relative; }
 .cs-state {
   min-height: 100%;
   display: flex;
@@ -3198,102 +3256,98 @@ button { font-family: inherit; }
   font-size: 13px;
 }
 .cs-skeleton { padding-top: 12px; }
-.cs-sk-row { padding: 10px 20px 8px; }
+.cs-sk-row { padding: 10px var(--cs-pad) 8px; }
 
-/* One comment. Its header starts at its nesting column (--x, width --w); its
-   body sits one column further in, with the comment's own rail in the column
-   beside it. Rows sit edge to edge, so a rail runs on unbroken through the
-   rows of every reply below its comment. */
+/* One comment, as on HN: header line and text both indented by its depth
+   (--x), no rails; the header is the collapse toggle. */
 .cm-slot { position: absolute; top: 0; left: 0; width: 100%; }
 .cm {
   position: relative;
-  padding: 8px 20px 8px calc(20px + var(--x, 0px));
+  padding: 7px var(--cs-pad) 7px calc(var(--cs-pad) + var(--x, 0px));
 }
-.cm.top { padding-top: 18px; }
+.cm.top { padding-top: 16px; }
 /* Collapsed rows are one line each: a run of them ("Collapse all") reads as
    an index of the threads, not a sparse list. */
 .cm.top.collapsed { padding-top: 9px; }
-.cm.collapsed { padding-bottom: 6px; }
+.cm.collapsed { padding-bottom: 5px; }
 .cm.collapsed .cm-head { margin-bottom: 0; }
 .cm.current { background: var(--selected); }
-.cm-main { position: relative; padding-left: var(--w, 16px); }
-/* A rail fills its comment's column: an ancestor's rail the whole row, the
-   comment's own one from under its header to the row's end. */
-.cm-rail {
-  position: absolute;
-  top: 0; bottom: 0;
-  left: calc(20px + var(--x, 0px));
-  width: var(--w, 16px);
-  padding: 0;
-  border: 0;
-  background: none;
-  cursor: pointer;
-}
-.cm-rail.own { left: 0; top: 1px; bottom: -8px; }
-.cm-rail::before {
-  content: "";
-  position: absolute;
-  top: 0; bottom: 0;
-  left: 4px;
-  width: 1px;
-  background: color-mix(in srgb, var(--muted-2) 45%, transparent);
-}
-/* The rail under the pointer lights up through every row it runs in. */
-.cm-rail.hot::before,
-.cm-rail:hover::before { left: 3.5px; width: 2px; background: var(--muted-2); }
 
+/* "author OP 5h new [–]": smaller than the text, author, time and toggle in
+   one meta colour (--cm-meta, per theme). */
 .cm-head {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 3px 7px;
   width: 100%;
-  margin: 0 0 3px;
+  margin: 0 0 4px;
   padding: 0;
   border: 0;
   background: none;
   font-family: var(--ui);
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.4;
+  color: var(--cm-meta);
   text-align: left;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
 }
 .cm-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
-.cm-author { color: var(--ink-2); font-weight: 600; }
-.cm-head.hot .cm-author,
-.cm-head:hover .cm-author { color: var(--ink); }
+.cm-author { color: var(--cm-meta); font-weight: 500; }
+.cm-time { color: var(--cm-meta); }
+.cm-toggle { color: var(--cm-meta); white-space: nowrap; }
+.cm-head:hover .cm-toggle { text-decoration: underline; text-underline-offset: 2px; }
+.cm-gone { color: var(--cm-meta); font-style: italic; }
+/* OP and "new" keep the accent, quietly. */
 .cm-op {
-  font-family: var(--mono);
+  align-self: center;
   font-size: 9.5px;
-  letter-spacing: 0.06em;
-  color: var(--ink-2);
-  padding: 0 4px;
-  border: 1px solid var(--hair-strong);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  color: var(--accent-ink);
+  padding: 0 3px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: 3px;
 }
-.cm-time { font-family: var(--mono); font-size: 11px; color: var(--muted-2); }
 .cm-new {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  gap: 4px;
   color: var(--accent-ink);
 }
 .cm-new::before {
   content: "";
-  width: 6px; height: 6px;
+  width: 5px; height: 5px;
   border-radius: 50%;
   background: var(--accent);
 }
-.cm-hidden { font-family: var(--mono); font-size: 11px; color: var(--muted); }
-.cm-gone { font-style: italic; color: var(--muted-2); }
+
+/* Top-level only: "▸ 23 replies · 3 new" / "▾ Hide replies". */
+.cm-replies {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin: 7px 0 0 -5px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-family: var(--ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.cm-replies:hover { background: var(--hover); color: var(--ink); }
+.cm-replies:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cm-replies-caret { font-size: 17px; line-height: 0; color: var(--cm-meta); }
+.cm-replies-new { color: var(--accent-ink); }
 
 .cm-body {
+  max-width: 76ch;
   font-family: var(--reader-font);
   font-size: calc(var(--reader-size, 17px) * 0.88 + var(--reader-font-adjust, 0px));
   line-height: 1.55;

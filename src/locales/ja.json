@@ -235,8 +235,12 @@
     "hide": "コメントを閉じる (Esc)",
     "collapseAll": "すべて折りたたむ",
     "expandAll": "すべて展開",
-    "collapseThread": "このスレッドを折りたたむ",
-    "collapseComment": "{{author}} のコメントを折りたたむ",
+    "collapse": "折りたたむ",
+    "expand": "展開",
+    "topLevel": "トップレベル",
+    "topLevelHint": "トップレベルのコメントだけを表示し、返信はボタンで開く",
+    "replies_other": "{{count}} 件の返信",
+    "hideReplies": "返信を隠す",
     "deleted": "[削除済み]",
     "dead": "[非表示]",
     "opHint": "投稿者"
@@ -353,7 +357,11 @@
       "linkTargetInApp": "アプリ内ブラウザ",
       "linkTargetExternal": "外部ブラウザ",
       "commentsPeek": "コメントバー",
-      "commentsPeekDesc": "Hacker News の記事の下にコメント数の細いバーを表示します。非表示でも C キーかコメントボタンで開けます"
+      "commentsPeekDesc": "Hacker News の記事の下にコメント数の細いバーを表示します。非表示でも C キーかコメントボタンで開けます",
+      "commentReplies": "コメントの返信",
+      "commentRepliesDesc": "すべての返信を入れ子で表示するか、トップレベルのコメントだけを表示してボタンでスレッドを開くか",
+      "commentRepliesAll": "すべて表示",
+      "commentRepliesTop": "トップレベルのみ"
     },
     "subscriptions": {
       "searchPlaceholder": "フィードを検索…",

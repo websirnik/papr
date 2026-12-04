@@ -95,6 +95,11 @@ export const COMMENTS_HEIGHT = { min: 0.2, max: 1, initial: 0.5 } as const;
  *  (with a Back control to the article) or the system browser. */
 export type LinkTarget = "inApp" | "external";
 export const LINK_TARGETS: readonly LinkTarget[] = ["inApp", "external"];
+/** How the comments sheet lists replies (Settings › Reading › Comment
+ *  replies): all of them, nested, or only the top-level comments, each
+ *  thread's replies behind a button. */
+export type CommentReplies = "all" | "top";
+export const COMMENT_REPLIES: readonly CommentReplies[] = ["all", "top"];
 
 /** A page the reader is showing in its in-app web view *instead of* the
  *  article — a body link or the article's comments thread. Distinct from the
@@ -123,6 +128,9 @@ export interface Prefs {
   /** Show the comments sheet's slim peek bar under articles with a native
    *  thread (Hacker News). Off: the sheet appears only when opened. */
   commentsPeek: boolean;
+  /** Comment replies: all, or top-level comments only (the sheet's header
+   *  switch mirrors it). */
+  commentReplies: CommentReplies;
 }
 
 const ls = {
@@ -176,6 +184,9 @@ interface UiState {
    *  the session: they stay collapsed when the sheet closes and reopens, or
    *  the article is left and come back to. Not persisted. */
   commentsCollapsed: Record<string, ReadonlySet<string>>;
+  /** "Top-level only" mode: the top-level comments of each thread (keyed
+   *  "site:id") whose replies are shown, for the rest of the session. */
+  commentsOpenThreads: Record<string, ReadonlySet<string>>;
   /** Hide already-read articles in the list. */
   unreadOnly: boolean;
   /** Sort the list oldest-first instead of newest-first. */
@@ -228,6 +239,7 @@ interface UiState {
   setCommentsOpen: (open: boolean) => void;
   setCommentsHeight: (fraction: number) => void;
   setCommentsCollapsed: (thread: string, ids: ReadonlySet<string>) => void;
+  setCommentsOpenThreads: (thread: string, ids: ReadonlySet<string>) => void;
   toggleUnreadOnly: () => void;
   toggleSort: () => void;
   setListAnchor: (offset: number) => void;
@@ -261,6 +273,7 @@ const PREF_KEYS: (keyof Prefs)[] = [
   "sidebarUnreadOnly",
   "linkTarget",
   "commentsPeek",
+  "commentReplies",
 ];
 
 /** Mirror the active palette + mode into the backend settings table so the Rust
@@ -326,6 +339,7 @@ function loadPrefs(): Prefs {
     sidebarUnreadOnly: ls.bool("pref.sidebarUnreadOnly", false),
     linkTarget: ls.oneOf<LinkTarget>("pref.linkTarget", LINK_TARGETS, "inApp"),
     commentsPeek: ls.bool("pref.commentsPeek", true),
+    commentReplies: ls.oneOf<CommentReplies>("pref.commentReplies", COMMENT_REPLIES, "all"),
   };
 }
 
@@ -342,6 +356,7 @@ export const useUi = create<UiState>((set, get) => ({
     COMMENTS_HEIGHT.max,
   ),
   commentsCollapsed: {},
+  commentsOpenThreads: {},
   unreadOnly: false,
   sortOldest: false,
   listAnchor: 0,
@@ -403,6 +418,8 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setCommentsCollapsed: (thread, ids) =>
     set((s) => ({ commentsCollapsed: { ...s.commentsCollapsed, [thread]: ids } })),
+  setCommentsOpenThreads: (thread, ids) =>
+    set((s) => ({ commentsOpenThreads: { ...s.commentsOpenThreads, [thread]: ids } })),
   // Toggling a filter/sort rebuilds the list, so re-anchor to the newest page.
   toggleUnreadOnly: () => set((s) => ({ unreadOnly: !s.unreadOnly, listAnchor: 0 })),
   toggleSort: () => set((s) => ({ sortOldest: !s.sortOldest, listAnchor: 0 })),

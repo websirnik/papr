@@ -235,8 +235,12 @@
     "hide": "收起评论 (Esc)",
     "collapseAll": "全部折叠",
     "expandAll": "全部展开",
-    "collapseThread": "折叠此讨论串",
-    "collapseComment": "折叠 {{author}} 的评论",
+    "collapse": "折叠",
+    "expand": "展开",
+    "topLevel": "仅顶层",
+    "topLevelHint": "只显示顶层评论，每个讨论串的回复由按钮展开",
+    "replies_other": "{{count}} 条回复",
+    "hideReplies": "隐藏回复",
     "deleted": "[已删除]",
     "dead": "[已隐藏]",
     "opHint": "发帖人"
@@ -353,7 +357,11 @@
       "linkTargetInApp": "应用内浏览器",
       "linkTargetExternal": "外部浏览器",
       "commentsPeek": "评论栏",
-      "commentsPeekDesc": "在 Hacker News 文章下方显示评论数的细栏。关闭后仍可用 C 键或评论按钮打开"
+      "commentsPeekDesc": "在 Hacker News 文章下方显示评论数的细栏。关闭后仍可用 C 键或评论按钮打开",
+      "commentReplies": "评论回复",
+      "commentRepliesDesc": "嵌套显示全部回复，或只显示顶层评论并用按钮展开各个讨论串",
+      "commentRepliesAll": "全部显示",
+      "commentRepliesTop": "仅顶层"
     },
     "subscriptions": {
       "searchPlaceholder": "在订阅源中查找…",
