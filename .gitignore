@@ -9,6 +9,9 @@ lerna-debug.log*
 
 node_modules
 .pnpm-store/
+# Local pnpm 10+ settings (e.g. `allowBuilds: { esbuild: true }`, which newer
+# pnpm needs before it will install). CI pins pnpm 9, which doesn't read it.
+/pnpm-workspace.yaml
 dist
 dist-ssr
 *.local
