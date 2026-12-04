@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { inPageFragment, isWebUrl, routeLink, wantsExternal, type LinkClick } from "./linkRouting";
+import {
+  inPageFragment,
+  isWebUrl,
+  newWindowLinkUrl,
+  routeLink,
+  wantsExternal,
+  type LinkClick,
+} from "./linkRouting";
 
 const ARTICLE = "https://blog.example.com/posts/hello";
 
@@ -84,5 +91,46 @@ describe("helpers", () => {
   it("flags external-intent clicks", () => {
     expect(wantsExternal({ button: 0, metaKey: false, ctrlKey: false })).toBe(false);
     expect(wantsExternal({ button: 1, metaKey: false, ctrlKey: false })).toBe(true);
+  });
+});
+
+describe("newWindowLinkUrl", () => {
+  const plain = {
+    defaultPrevented: false,
+    button: 0,
+    metaKey: false,
+    altKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+  };
+  const blank = (href: string) => ({ href, target: "_blank" });
+
+  it("opens a target=_blank link at its real address", () => {
+    expect(newWindowLinkUrl(plain, blank("https://everydog.nyc/?at=midtown-times-square"))).toBe(
+      "https://everydog.nyc/?at=midtown-times-square",
+    );
+    expect(newWindowLinkUrl(plain, blank("mailto:hi@example.com"))).toBe("mailto:hi@example.com");
+  });
+
+  it("opens any link on a Ctrl- or Shift-click", () => {
+    const self = { href: "https://example.com/a", target: "" };
+    expect(newWindowLinkUrl(plain, self)).toBeNull();
+    expect(newWindowLinkUrl({ ...plain, ctrlKey: true }, self)).toBe("https://example.com/a");
+    expect(newWindowLinkUrl({ ...plain, shiftKey: true }, self)).toBe("https://example.com/a");
+  });
+
+  it("leaves clicks the app handled, other buttons and ⌘/⌥-clicks alone", () => {
+    const link = blank("https://example.com/");
+    expect(newWindowLinkUrl({ ...plain, defaultPrevented: true }, link)).toBeNull();
+    expect(newWindowLinkUrl({ ...plain, button: 1 }, link)).toBeNull();
+    expect(newWindowLinkUrl({ ...plain, metaKey: true }, link)).toBeNull();
+    expect(newWindowLinkUrl({ ...plain, altKey: true }, link)).toBeNull();
+  });
+
+  it("never hands a blank, script or local address to the system", () => {
+    for (const href of ["about:blank", "javascript:void(0)", "data:text/html,x", "file:///etc/hosts", "", "not a url"]) {
+      expect(newWindowLinkUrl(plain, blank(href)), href).toBeNull();
+    }
+    expect(newWindowLinkUrl(plain, null)).toBeNull();
   });
 });

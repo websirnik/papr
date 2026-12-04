@@ -5,6 +5,8 @@ import "./i18n";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { isMac } from "./lib/platform";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { newWindowLinkUrl } from "./lib/linkRouting";
 // Bundle the UI / reader fonts so Windows and Linux render with the
 // same letterforms macOS sees, instead of falling through to Arial / DejaVu.
 // Variable-weight woff2 — one file per family covers every weight the styles
@@ -35,6 +37,21 @@ window.addEventListener("contextmenu", (e) => {
   const t = e.target as HTMLElement | null;
   if (t?.closest("input, textarea, [contenteditable=''], [contenteditable='true']")) return;
   e.preventDefault();
+});
+
+// Links that ask for a new window (`target="_blank"`, or a Ctrl/Shift-click)
+// open in the system browser. The opener plugin's injected script used to do
+// this, but it ran in every webview, the remote page view included, so it is
+// off (lib.rs) and the rule lives in linkRouting.ts. Bubble phase on `window`:
+// runs after the reader's own link routing, which marks its clicks handled.
+window.addEventListener("click", (e) => {
+  const anchor = e
+    .composedPath()
+    .find((n): n is HTMLAnchorElement => n instanceof Node && n.nodeName.toUpperCase() === "A");
+  const url = newWindowLinkUrl(e, anchor);
+  if (url == null) return;
+  e.preventDefault();
+  openUrl(url).catch(() => {});
 });
 
 const queryClient = new QueryClient({

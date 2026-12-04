@@ -101,3 +101,44 @@ export function routeLink(
   }
   return { kind: "inApp", url: click.resolved };
 }
+
+/** The parts of a click anywhere in the app window that decide whether it
+ *  should leave for the system browser (see {@link newWindowLinkUrl}). */
+export interface WindowClick {
+  defaultPrevented: boolean;
+  button: number;
+  metaKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+}
+
+/** Schemes a new-window link may hand to the system. */
+const NEW_WINDOW_SCHEMES = ["http:", "https:", "mailto:", "tel:"];
+
+/** Where a click on a link that asks for a new window should go, or null to
+ *  leave the click alone.
+ *
+ *  This is the rule the opener plugin's injected script used to apply. The
+ *  script is now off because it was injected into every webview, including the
+ *  remote page view, where it cancelled `target=_blank` clicks and then failed
+ *  its IPC call, so the main window applies the same rule itself: an `<a>` with
+ *  `target="_blank"`, or a Ctrl- or Shift-click on any `<a>`, opens its
+ *  http(s) / mailto / tel address in the system browser or app. A click the
+ *  page already handled (`defaultPrevented`, e.g. the reader's own link
+ *  routing), a non-primary button and ⌘/⌥-clicks pass through untouched. */
+export function newWindowLinkUrl(
+  click: WindowClick,
+  anchor: { href: string; target: string } | null | undefined,
+): string | null {
+  if (click.defaultPrevented || click.button !== 0 || click.metaKey || click.altKey) return null;
+  if (!anchor?.href) return null;
+  if (anchor.target !== "_blank" && !click.ctrlKey && !click.shiftKey) return null;
+  try {
+    const u = new URL(anchor.href);
+    return NEW_WINDOW_SCHEMES.includes(u.protocol) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+

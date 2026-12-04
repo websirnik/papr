@@ -59,7 +59,17 @@ const READ_POOL_SIZE: usize = 4;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+        // No injected link-click script: it lands in every webview, including
+        // the remote page view, where it cancelled `target=_blank` clicks and
+        // then failed its IPC call. The main window gets the same behaviour
+        // from a click listener in src/main.tsx (rule: `newWindowLinkUrl` in
+        // src/lib/linkRouting.ts); the page view handles new windows natively
+        // (page_view.rs).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_dialog::init())
