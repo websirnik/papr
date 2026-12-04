@@ -147,8 +147,9 @@ pub fn clamp_publish_date(
 /// The entry's discussion page: an explicit RSS `<comments>` (resolved
 /// against the feed's base, http(s) only), then an Atom
 /// `<link rel="replies" type="text/html">`, then the Hacker News fallbacks
-/// (see `comments.rs`). A candidate that is the article's own page (Blogger's
-/// `post.html#comment-form`) is skipped, so the next source gets its turn.
+/// (see `comments.rs`). A candidate that is only an anchor on the article
+/// page (Blogger's `post.html#comment-form`) is skipped, so the next source
+/// gets its turn. One equal to the article URL (an Ask HN thread) is kept.
 fn pick_comments_url(
     e: &Entry,
     explicit: Option<&str>,
@@ -157,7 +158,7 @@ fn pick_comments_url(
     guid: &str,
     raw_html: &str,
 ) -> Option<String> {
-    let elsewhere = |c: &String| !comments::is_article_page(c, url);
+    let elsewhere = |c: &String| !comments::is_article_anchor(c, url);
     explicit
         .and_then(|c| comments::web_url(&resolve_url(c.trim(), base)))
         .filter(elsewhere)
@@ -623,9 +624,12 @@ mod tests {
             p.articles[0].comments_url.as_deref(),
             Some("https://news.ycombinator.com/item?id=50749376")
         );
-        // An Ask HN item links to its own thread: the article *is* the
-        // comments page, so there is no separate one to offer.
-        assert_eq!(p.articles[1].comments_url, None);
+        // An Ask HN item links to its own thread: `<comments>` equals the
+        // article URL exactly, and the button stays.
+        assert_eq!(
+            p.articles[1].comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=50749999")
+        );
     }
 
     #[test]
@@ -639,6 +643,8 @@ mod tests {
             <item><title>Blogger</title><link>http://blog.example.com/2026/12/post.html</link>
               <guid>post-4</guid>
               <comments>http://blog.example.com/2026/12/post.html#comment-form</comments></item>
+            <item><title>Thread</title><link>https://blog.example.com/forum/t/5</link>
+              <guid>post-5</guid><comments>https://blog.example.com/forum/t/5</comments></item>
             </channel></rss>"#;
         let p = super::parse_feed(rss, "https://blog.example.com/feed").unwrap();
         // Relative `<comments>` resolves against the feed's site.
@@ -649,7 +655,12 @@ mod tests {
         assert_eq!(p.articles[1].comments_url, None, "an item without <comments> has none");
         assert_eq!(p.articles[2].comments_url, None, "non-http(s) links are dropped");
         // Blogger's `<comments>` is the post itself plus a fragment: no button.
-        assert_eq!(p.articles[3].comments_url, None, "the article's own page is not a comments page");
+        assert_eq!(p.articles[3].comments_url, None, "an anchor on the article is not a comments page");
+        // `<comments>` equal to the article URL (the item *is* the thread): kept.
+        assert_eq!(
+            p.articles[4].comments_url.as_deref(),
+            Some("https://blog.example.com/forum/t/5")
+        );
     }
 
     #[test]
@@ -690,7 +701,7 @@ mod tests {
         let p = super::parse_feed(atom, "https://example.com/atom").unwrap();
         assert_eq!(p.articles[0].comments_url.as_deref(), Some("https://example.com/e/comments"));
         assert_eq!(p.articles[1].comments_url, None, "a comments *feed* is not a page");
-        assert_eq!(p.articles[2].comments_url, None, "the article's own page is not a comments page");
+        assert_eq!(p.articles[2].comments_url, None, "an anchor on the article is not a comments page");
     }
 
     #[test]

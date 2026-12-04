@@ -2708,10 +2708,27 @@ mod tests {
             Some("https://news.ycombinator.com/item?id=4")
         );
 
-        // A link to the article's own page (Blogger's `#comment-form`), as an
-        // earlier build stored it, is not offered.
+        // An anchor on the article's own page (Blogger's `#comment-form`), as
+        // an earlier build stored it, is not offered …
         assert!(upsert_article(&conn, feed_id, &mk("e", Some("https://example.com/e#comment-form")), false, &[]).unwrap());
         assert_eq!(get_article(&conn, id_of("e")).unwrap().comments_url, None);
+        // … but a comments URL equal to the article's (an Ask HN item, whose
+        // link is its thread) is.
+        assert!(upsert_article(&conn, feed_id, &mk("f", Some("https://example.com/f")), false, &[]).unwrap());
+        assert_eq!(
+            get_article(&conn, id_of("f")).unwrap().comments_url.as_deref(),
+            Some("https://example.com/f")
+        );
+        // An HN item stored with no comments column value (upstream, or before
+        // the fork) whose link is the thread still gets the button.
+        conn.execute(
+            "INSERT INTO articles(feed_id, guid, url, title) VALUES (?1, 'g', 'https://news.ycombinator.com/item?id=5', 'Ask HN')",
+            params![feed_id],
+        ).unwrap();
+        assert_eq!(
+            get_article(&conn, id_of("g")).unwrap().comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=5")
+        );
     }
 
     #[test]
