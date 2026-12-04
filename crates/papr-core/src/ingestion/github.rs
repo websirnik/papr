@@ -449,6 +449,21 @@ fn link_target(link: &str, rel: &str) -> Option<String> {
     })
 }
 
+/// `s` as one URL path segment: everything but unreserved characters
+/// percent-encoded, so a tag like `release-publish/abc` or `@scope/pkg@1.0`
+/// stays one segment.
+fn encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn page_number(url: &str) -> Option<u32> {
     url::Url::parse(url)
         .ok()?
@@ -611,6 +626,25 @@ impl Api {
                     last,
                 }))
             }
+        }
+    }
+
+    /// Whether `tag` has a published release. GitHub answers 404 for a tag
+    /// with no release (and for a draft the caller may not see); a draft it
+    /// does show is not a release either.
+    async fn has_release(&self, path: &str, tag: &str) -> Result<bool, ApiError> {
+        let url = format!(
+            "{}/repos/{path}/releases/tags/{}",
+            self.base,
+            encode_segment(tag)
+        );
+        match self.get(&url, ACCEPT_JSON, None).await {
+            Ok(Answer::Body { bytes, .. }) => serde_json::from_slice::<Release>(&bytes)
+                .map(|r| !r.draft)
+                .map_err(|e| ApiError::Network(format!("unexpected answer: {e}"))),
+            Ok(Answer::NotModified) => Err(ApiError::Status(304)),
+            Err(ApiError::Status(404)) => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -889,19 +923,31 @@ async fn latest(
     }
 }
 
+/// Where the listing page left off, for the cleanup's check.
+struct ListingEnd {
+    /// Whether the listing has more pages.
+    more: bool,
+    /// Its last page number, from the `Link` header.
+    last: Option<u32>,
+    per_page: usize,
+}
+
 /// The cleanup's check: which `unconfirmed` tags are not releases. `found`
-/// holds the release tags seen so far (the listing). If some are still
-/// missing and the listing was not the whole list, pages through the plain
-/// release list (100 per page, notes not rendered) until all have turned up
-/// or the list ends. Returns the tags still missing then, which have no
-/// release, or `None` when it had to stop early (budget, a failed page) and
+/// holds the release tags seen so far (the listing). Tags still missing are
+/// settled the cheaper way: one request each (`/releases/tags/{tag}`, 404
+/// for a bare tag) when there are no more of them than pages left to read,
+/// otherwise by paging through the plain release list (100 per page, notes
+/// not rendered) until all have turned up or the list ends. GitHub serves
+/// only the first 1000 releases of a list (422 after that); paging that hits
+/// that cap checks the rest one by one. Returns the tags with no release,
+/// or `None` when it had to stop early (budget, a failed request) and
 /// nothing may be removed yet.
 async fn scan(
     api: &Api,
     path: &str,
     unconfirmed: &HashSet<String>,
     found: &mut HashSet<String>,
-    whole_list: bool,
+    end: ListingEnd,
 ) -> Option<HashSet<String>> {
     let missing = |found: &HashSet<String>| -> HashSet<String> {
         unconfirmed
@@ -910,19 +956,38 @@ async fn scan(
             .cloned()
             .collect()
     };
-    if whole_list || missing(found).is_empty() {
+    if !end.more {
         return Some(missing(found));
     }
+    // Pages of 100 still to read: the listing's last page holds at most
+    // `last * per_page` releases. Unknown without a `Link` header.
+    let mut left = end
+        .last
+        .map(|last| (last as usize * end.per_page).div_ceil(SCAN_PER_PAGE));
     let mut url = format!(
         "{}/repos/{path}/releases?per_page={SCAN_PER_PAGE}",
         api.base
     );
     let mut pages = 0u32;
     loop {
+        let still = missing(found);
+        if still.is_empty() {
+            return Some(still);
+        }
+        if left.is_none_or(|left| still.len() <= left) {
+            return check_each(api, path, still, found).await;
+        }
+        if pages >= MAX_SCAN_PAGES || !api.can_afford(left.unwrap_or(1) as i64) {
+            return None;
+        }
         let page = match api.list(&url, ACCEPT_JSON, None).await {
             Ok(Some(page)) => page,
             // Nothing was offered to revalidate, so a 304 is meaningless.
             Ok(None) => return None,
+            Err(ApiError::Status(422)) => {
+                log::info!("github: {path}: the release list stops at 1000, checking tags");
+                return check_each(api, path, still, found).await;
+            }
             Err(e) => {
                 log::info!("github: {path}: stopped paging through releases ({e})");
                 return None;
@@ -935,18 +1000,44 @@ async fn scan(
                 .filter(|r| !r.draft)
                 .map(|r| r.tag_name.clone()),
         );
-        let still = missing(found);
-        if still.is_empty() || page.next.is_none() {
-            return Some(still);
-        }
-        let left = page
+        let Some(next) = page.next else {
+            return Some(missing(found));
+        };
+        left = page
             .last
-            .map_or(1, |last| i64::from(last.saturating_sub(pages)).max(1));
-        if pages >= MAX_SCAN_PAGES || !api.can_afford(left) {
-            return None;
-        }
-        url = page.next.unwrap_or_default();
+            .map(|last| last.saturating_sub(pages).max(1) as usize);
+        url = next;
     }
+}
+
+/// Asks about each tag in `tags`: releases join `found`; the rest are
+/// returned. `None` when the budget cannot cover them all or a request
+/// fails (what it confirmed stays in `found`).
+async fn check_each(
+    api: &Api,
+    path: &str,
+    tags: HashSet<String>,
+    found: &mut HashSet<String>,
+) -> Option<HashSet<String>> {
+    if !api.can_afford(tags.len() as i64) {
+        return None;
+    }
+    let mut bare = HashSet::new();
+    for tag in tags {
+        match api.has_release(path, &tag).await {
+            Ok(true) => {
+                found.insert(tag);
+            }
+            Ok(false) => {
+                bare.insert(tag);
+            }
+            Err(e) => {
+                log::info!("github: {path}: stopped checking tags ({e})");
+                return None;
+            }
+        }
+    }
+    Some(bare)
 }
 
 async fn list_releases(
@@ -975,8 +1066,12 @@ async fn list_releases(
             .map(|r| r.tag_name.clone())
             .collect();
         if !state.cleaned {
-            let whole_list = page.next.is_none();
-            listing.bare = scan(api, &path, &state.unconfirmed, &mut found, whole_list).await;
+            let end = ListingEnd {
+                more: page.next.is_some(),
+                last: page.last,
+                per_page: used,
+            };
+            listing.bare = scan(api, &path, &state.unconfirmed, &mut found, end).await;
         }
         listing.learned = found.into_iter().collect();
     }
@@ -1772,11 +1867,17 @@ mod tests {
                 ]),
                 "W/\"atom-1\"",
             ),
-            // The newest releases, notes rendered; more exist (a next page).
+            // The newest releases, notes rendered; more exist (up to three
+            // pages of 30: about one plain page, cheaper than asking about
+            // the two missing tags one by one).
             "/api/repos/acme/rocket/releases?per_page=30" => {
-                let next = format!("{base}/api/repositories/{REPO_ID}/releases?per_page=30&page=2");
+                let page =
+                    |n| format!("{base}/api/repositories/{REPO_ID}/releases?per_page=30&page={n}");
                 Reply::json(newest())
-                    .with("Link", &format!("<{next}>; rel=\"next\""))
+                    .with(
+                        "Link",
+                        &format!("<{}>; rel=\"next\", <{}>; rel=\"last\"", page(2), page(3)),
+                    )
                     .with("ETag", "W/\"list\"")
             }
             // The cleanup's plain pages.
@@ -2217,8 +2318,175 @@ mod tests {
         );
     }
 
+    /// The `/api` paths a server saw, sorted (per-tag checks go in any order).
+    fn sorted_api_paths(server: &Server) -> Vec<String> {
+        let mut paths: Vec<String> = server
+            .requests("/api")
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[tokio::test]
+    async fn a_few_tags_beyond_the_listing_are_checked_one_by_one() {
+        let (db, feed) = db_with_feed();
+        let stored = atom(&[
+            (
+                "release-publish/abc1",
+                "release-publish/abc1: ship",
+                "2026-11-25T00:00:00Z",
+            ),
+            ("v2.0", "Rocket 2.0", "2026-11-20T00:00:00Z"),
+            ("@rocket/cli@0.1", "@rocket/cli@0.1", "2025-09-01T00:00:00Z"),
+            ("v0.9", "Rocket 0.9", "2025-06-01T00:00:00Z"),
+        ]);
+        store_atom_entries(&db, feed, &stored).await;
+        let server = serve(move |base, req| match req.path.as_str() {
+            "/acme/rocket/releases.atom" => Reply::atom(stored.clone(), "W/\"a\""),
+            // About 1200 releases: paging to the old ones would take 12
+            // plain pages, three tags take three requests.
+            "/api/repos/acme/rocket/releases?per_page=30" => {
+                let page =
+                    |n| format!("{base}/api/repositories/{REPO_ID}/releases?per_page=30&page={n}");
+                Reply::json(json!([release(
+                    "v2.0",
+                    "Rocket 2.0",
+                    "2026-11-20T00:00:00Z"
+                )]))
+                .with(
+                    "Link",
+                    &format!("<{}>; rel=\"next\", <{}>; rel=\"last\"", page(2), page(40)),
+                )
+            }
+            "/api/repos/acme/rocket/releases/tags/release-publish%2Fabc1" => {
+                Reply::new(404, r#"{"message":"Not Found"}"#)
+            }
+            "/api/repos/acme/rocket/releases/tags/%40rocket%2Fcli%400.1" => Reply::json(release(
+                "@rocket/cli@0.1",
+                "@rocket/cli@0.1",
+                "2025-09-01T00:00:00Z",
+            )),
+            "/api/repos/acme/rocket/releases/tags/v0.9" => {
+                Reply::json(release("v0.9", "Rocket 0.9", "2025-06-01T00:00:00Z"))
+            }
+            // Anything else is a mistake, not a bare tag.
+            _ => Reply::new(500, "{}"),
+        })
+        .await;
+        let api = server.api(None);
+        let (_, error) = sync(&db, feed, &api, &server.atom_url()).await;
+        assert_eq!(error, None);
+        assert_eq!(
+            titles(&db, feed).await,
+            owned(&[
+                ("@rocket/cli@0.1", false),
+                ("Rocket 0.9", false),
+                ("Rocket 2.0", false),
+            ])
+        );
+        assert_eq!(
+            sorted_api_paths(&server),
+            [
+                "/api/repos/acme/rocket/releases/tags/%40rocket%2Fcli%400.1",
+                "/api/repos/acme/rocket/releases/tags/release-publish%2Fabc1",
+                "/api/repos/acme/rocket/releases/tags/v0.9",
+                "/api/repos/acme/rocket/releases?per_page=30",
+            ]
+        );
+        assert!(feed_column::<Option<i64>>(&db, feed, "fork_gh_cleaned_at")
+            .await
+            .is_some());
+        let known = known_tags(&*db.lock().await, feed).unwrap();
+        assert_eq!(
+            known,
+            HashSet::from(["v2.0", "@rocket/cli@0.1", "v0.9"].map(String::from))
+        );
+    }
+
+    #[tokio::test]
+    async fn paging_that_reaches_the_1000_cap_checks_the_rest_one_by_one() {
+        let (db, feed) = db_with_feed();
+        let stored = atom(&[
+            ("nightly-3", "nightly-3", "2026-11-28T00:00:00Z"),
+            ("nightly-2", "nightly-2", "2026-11-27T00:00:00Z"),
+            ("nightly-1", "nightly-1", "2026-11-26T00:00:00Z"),
+            ("v2.0", "Rocket 2.0", "2026-11-20T00:00:00Z"),
+            ("v0.5", "Rocket 0.5", "2024-01-01T00:00:00Z"),
+        ]);
+        store_atom_entries(&db, feed, &stored).await;
+        let server = serve(move |base, req| {
+            let page = |per: u32, n: u32| {
+                format!("{base}/api/repositories/{REPO_ID}/releases?per_page={per}&page={n}")
+            };
+            let links = |per: u32, next: u32, last: u32| {
+                format!(
+                    "<{}>; rel=\"next\", <{}>; rel=\"last\"",
+                    page(per, next),
+                    page(per, last)
+                )
+            };
+            let v2 = || json!([release("v2.0", "Rocket 2.0", "2026-11-20T00:00:00Z")]);
+            match req.path.as_str() {
+                "/acme/rocket/releases.atom" => Reply::atom(stored.clone(), "W/\"a\""),
+                // One plain page by the listing's count: four missing tags
+                // are dearer than that, so it pages.
+                "/api/repos/acme/rocket/releases?per_page=30" => {
+                    Reply::json(v2()).with("Link", &links(30, 2, 2))
+                }
+                "/api/repos/acme/rocket/releases?per_page=100" => {
+                    Reply::json(v2()).with("Link", &links(100, 2, 2))
+                }
+                // GitHub stops listing at 1000 releases.
+                "/api/repositories/4242/releases?per_page=100&page=2" => Reply::new(
+                    422,
+                    r#"{"message":"Only the first 1000 results are available."}"#,
+                ),
+                "/api/repos/acme/rocket/releases/tags/nightly-1"
+                | "/api/repos/acme/rocket/releases/tags/nightly-2"
+                | "/api/repos/acme/rocket/releases/tags/nightly-3" => {
+                    Reply::new(404, r#"{"message":"Not Found"}"#)
+                }
+                "/api/repos/acme/rocket/releases/tags/v0.5" => {
+                    Reply::json(release("v0.5", "Rocket 0.5", "2024-01-01T00:00:00Z"))
+                }
+                _ => Reply::new(500, "{}"),
+            }
+        })
+        .await;
+        let api = server.api(None);
+        let (_, error) = sync(&db, feed, &api, &server.atom_url()).await;
+        assert_eq!(error, None);
+        assert_eq!(
+            titles(&db, feed).await,
+            owned(&[("Rocket 0.5", false), ("Rocket 2.0", false)])
+        );
+        assert_eq!(
+            sorted_api_paths(&server),
+            [
+                "/api/repos/acme/rocket/releases/tags/nightly-1",
+                "/api/repos/acme/rocket/releases/tags/nightly-2",
+                "/api/repos/acme/rocket/releases/tags/nightly-3",
+                "/api/repos/acme/rocket/releases/tags/v0.5",
+                "/api/repos/acme/rocket/releases?per_page=100",
+                "/api/repos/acme/rocket/releases?per_page=30",
+                "/api/repositories/4242/releases?per_page=100&page=2",
+            ]
+        );
+        assert!(feed_column::<Option<i64>>(&db, feed, "fork_gh_cleaned_at")
+            .await
+            .is_some());
+    }
+
     #[test]
     fn link_headers_and_page_numbers_parse() {
+        assert_eq!(
+            encode_segment("@changesets/cli@2.27.1"),
+            "%40changesets%2Fcli%402.27.1"
+        );
+        assert_eq!(encode_segment("v1.0-rc.1_x~"), "v1.0-rc.1_x~");
+        assert_eq!(encode_segment("é #?"), "%C3%A9%20%23%3F");
         let link = r#"<https://api.github.com/repositories/1/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1/releases?per_page=100&page=9>; rel="last""#;
         let next = link_target(link, "next").unwrap();
         assert!(next.ends_with("page=2"));
