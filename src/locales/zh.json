@@ -218,6 +218,28 @@
     "lightboxNext": "下一张",
     "lightboxHint": "滚动缩放 · 拖拽平移"
   },
+  "comments": {
+    "title": "评论",
+    "count_other": "{{count}} 条评论",
+    "points_other": "{{count}} 分",
+    "newCount_other": "{{count}} 条新评论",
+    "new": "新",
+    "viewOn": "在 {{site}} 查看",
+    "openHint": "打开评论 (C)",
+    "loading": "正在加载评论…",
+    "loadError": "无法加载评论",
+    "none": "暂无评论",
+    "updated": "{{when}} 更新",
+    "offline": "离线 · {{when}} 的内容",
+    "refresh": "刷新评论",
+    "hide": "收起评论 (Esc)",
+    "collapseAll": "全部折叠",
+    "expandAll": "全部展开",
+    "collapseThread": "折叠此讨论串",
+    "deleted": "[已删除]",
+    "dead": "[已隐藏]",
+    "opHint": "发帖人"
+  },
   "settings": {
     "title": "设置",
     "closeTitle": "关闭 (Esc)",
@@ -328,7 +350,9 @@
       "linkTarget": "链接打开方式",
       "linkTargetDesc": "文章内链接的打开位置。{{mod}}+点击或中键点击始终使用外部浏览器",
       "linkTargetInApp": "应用内浏览器",
-      "linkTargetExternal": "外部浏览器"
+      "linkTargetExternal": "外部浏览器",
+      "commentsPeek": "评论栏",
+      "commentsPeekDesc": "在 Hacker News 文章下方显示评论数的细栏。关闭后仍可用 C 键或评论按钮打开"
     },
     "subscriptions": {
       "searchPlaceholder": "在订阅源中查找…",

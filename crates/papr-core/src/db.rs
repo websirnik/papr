@@ -454,6 +454,27 @@ fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
              PRIMARY KEY (feed_id, tag)
          ) WITHOUT ROWID;",
     )?;
+    // Discussion threads read natively in the reader (see `discussion`):
+    // each thread as last fetched (JSON, so reopening is instant and works
+    // offline), and the comment ids already shown per thread, for marking
+    // what is new since the last visit. Not tied to a feed: a thread is
+    // keyed by its site and id. Same additive rules as above.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fork_discussion_cache (
+             site       TEXT NOT NULL,
+             thread_id  TEXT NOT NULL,
+             fetched_at INTEGER NOT NULL,
+             data       TEXT NOT NULL,
+             PRIMARY KEY (site, thread_id)
+         );
+         CREATE TABLE IF NOT EXISTS fork_discussion_seen (
+             site       TEXT NOT NULL,
+             thread_id  TEXT NOT NULL,
+             seen_ids   TEXT NOT NULL,
+             visited_at INTEGER NOT NULL,
+             PRIMARY KEY (site, thread_id)
+         );",
+    )?;
     Ok(())
 }
 
@@ -1673,6 +1694,9 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
                 Some(&guid),
                 content_html.as_deref(),
             );
+            let discussion = comments_url
+                .as_deref()
+                .and_then(crate::discussion::ThreadRef::from_comments_url);
             Ok(ArticleDetail {
                 id: r.get(0)?,
                 feed_id: r.get(1)?,
@@ -1692,6 +1716,7 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
                 translated_html: r.get(15)?,
                 translated_lang: r.get(16)?,
                 comments_url,
+                discussion,
                 enclosures: Vec::new(),
                 tags: Vec::new(),
             })
@@ -2548,6 +2573,8 @@ pub fn clear_all_data(conn: &Connection) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM feeds", [])?;
     tx.execute("DELETE FROM folders", [])?;
+    tx.execute("DELETE FROM fork_discussion_cache", [])?;
+    tx.execute("DELETE FROM fork_discussion_seen", [])?;
     tx.commit()?;
     Ok(())
 }
@@ -2840,6 +2867,15 @@ mod tests {
         conn.execute("DELETE FROM feeds WHERE id = 1", []).unwrap();
         let tags: i64 = conn.query_row("SELECT COUNT(*) FROM fork_github_release_tags", [], |r| r.get(0)).unwrap();
         assert_eq!(tags, 0);
+        // The discussion tables stand alone: nothing upstream does touches them.
+        let threads: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM fork_discussion_cache) + (SELECT COUNT(*) FROM fork_discussion_seen)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(threads, 0);
         // A future upstream migration adding its own `comments_url` lands
         // cleanly on a database this build has opened: the fork's column has a
         // name upstream will never pick, and the fork leaves upstream's alone.

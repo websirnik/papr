@@ -155,6 +155,9 @@ pub struct ArticleDetail {
     /// The article's discussion page (RSS `<comments>`, e.g. its Hacker News
     /// thread), if it has one. Drives the reader's comments button.
     pub comments_url: Option<String>,
+    /// The thread behind `comments_url` when the reader can show it natively
+    /// (its comments sheet), else `None` and the button opens the page.
+    pub discussion: Option<crate::discussion::ThreadRef>,
     pub enclosures: Vec<Enclosure>,
     /// Tags currently attached to this article.
     pub tags: Vec<Tag>,

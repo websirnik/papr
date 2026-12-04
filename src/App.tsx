@@ -490,7 +490,9 @@ export default function App() {
             id != null ? qc.getQueryData<ArticleDetail>(["article", id]) : undefined;
           if (!detail?.commentsUrl) break;
           e.preventDefault();
-          if (st.browse?.kind === "comments") st.closeBrowse();
+          // A thread the reader shows natively: toggle its comments sheet.
+          if (detail.discussion) st.setCommentsOpen(!st.commentsOpen);
+          else if (st.browse?.kind === "comments") st.closeBrowse();
           else st.openBrowse({ url: detail.commentsUrl, kind: "comments" });
           break;
         }
@@ -507,8 +509,14 @@ export default function App() {
           }
           break;
         case "escape":
-          // Leaving a link / comments page in the reader comes first; a second
-          // Escape then exits focus mode and closes the AI drawer as before.
+          // An open comments sheet settles to its bar first (the sheet
+          // catches Escape itself; this covers focus elsewhere). Then leaving
+          // a link / comments page in the reader; a further Escape exits
+          // focus mode and closes the AI drawer as before.
+          if (st.commentsOpen) {
+            st.setCommentsOpen(false);
+            break;
+          }
           if (st.browse) {
             st.closeBrowse();
             break;

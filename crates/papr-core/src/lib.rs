@@ -12,6 +12,7 @@
 pub mod ai;
 pub mod comments;
 pub mod db;
+pub mod discussion;
 pub mod error;
 pub mod extraction;
 pub mod favicon;

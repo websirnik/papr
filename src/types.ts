@@ -151,8 +151,61 @@ export interface ArticleDetail {
   /** The article's discussion page (RSS `<comments>`, e.g. its Hacker News
    *  thread), or null. Shows the reader's comments button. */
   commentsUrl: string | null;
+  /** The thread behind `commentsUrl` when the reader shows it natively in
+   *  its comments sheet (Hacker News for now), else null. */
+  discussion: DiscussionRef | null;
   enclosures: Enclosure[];
   tags: Tag[];
+}
+
+/** A site with a native discussion adapter (crates/papr-core/src/discussion). */
+export type DiscussionSite = "hn";
+
+/** Which discussion thread: its site and its id there. */
+export interface DiscussionRef {
+  site: DiscussionSite;
+  id: string;
+}
+
+/** One comment and its replies (mirrors discussion::Comment). */
+export interface DiscussionComment {
+  id: string;
+  /** Null for a placeholder (`gone`). */
+  author: string | null;
+  /** Unix seconds. */
+  createdAt: number | null;
+  /** Sanitized HTML; empty for a placeholder. */
+  html: string;
+  /** A deleted or dead comment kept only because it has replies. */
+  gone?: "deleted" | "dead";
+  children: DiscussionComment[];
+}
+
+/** A whole thread (mirrors discussion::Thread). */
+export interface DiscussionThread {
+  site: DiscussionSite;
+  id: string;
+  /** The thread's page on its site. */
+  url: string;
+  title: string | null;
+  /** The story's submitter: their comments get an OP badge. */
+  author: string | null;
+  points: number | null;
+  commentCount: number;
+  /** Sanitized text of a text post (Ask HN, Show HN …), else null. */
+  textHtml: string | null;
+  storyUrl: string | null;
+  createdAt: number | null;
+  comments: DiscussionComment[];
+}
+
+/** `get_discussion`'s answer: the thread, when it was fetched (unix
+ *  seconds), and — when this is a cached copy shown because a refresh
+ *  failed — why. */
+export interface DiscussionView {
+  thread: DiscussionThread;
+  fetchedAt: number;
+  refreshError: string | null;
 }
 
 export interface SmartCounts {

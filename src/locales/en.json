@@ -218,6 +218,31 @@
     "lightboxNext": "Next image",
     "lightboxHint": "Scroll to zoom · Drag to pan"
   },
+  "comments": {
+    "title": "Comments",
+    "count_one": "{{count}} comment",
+    "count_other": "{{count}} comments",
+    "points_one": "{{count}} point",
+    "points_other": "{{count}} points",
+    "newCount_one": "{{count}} new",
+    "newCount_other": "{{count}} new",
+    "new": "new",
+    "viewOn": "View on {{site}}",
+    "openHint": "Open the comments (C)",
+    "loading": "Loading comments…",
+    "loadError": "Couldn't load the comments",
+    "none": "No comments yet",
+    "updated": "updated {{when}}",
+    "offline": "offline · from {{when}}",
+    "refresh": "Refresh comments",
+    "hide": "Hide comments (Esc)",
+    "collapseAll": "Collapse all",
+    "expandAll": "Expand all",
+    "collapseThread": "Collapse this thread",
+    "deleted": "[deleted]",
+    "dead": "[dead]",
+    "opHint": "Posted the story"
+  },
   "settings": {
     "title": "Settings",
     "closeTitle": "Close (Esc)",
@@ -328,7 +353,9 @@
       "linkTarget": "Open links in",
       "linkTargetDesc": "Where links inside an article open. {{mod}}-click or middle-click always uses the external browser",
       "linkTargetInApp": "In-app browser",
-      "linkTargetExternal": "External browser"
+      "linkTargetExternal": "External browser",
+      "commentsPeek": "Comments bar",
+      "commentsPeekDesc": "Under Hacker News stories, a slim bar with the comment count. C or the comments button opens the thread either way"
     },
     "subscriptions": {
       "searchPlaceholder": "Search feeds…",

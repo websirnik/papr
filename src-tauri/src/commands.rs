@@ -3,6 +3,7 @@
 
 use crate::ai::{self, AiConfig, AiEvent};
 use crate::db::{self};
+use crate::discussion::{self, ThreadRef};
 use crate::error::{AppError, AppResult};
 use crate::extraction;
 use crate::favicons;
@@ -514,6 +515,98 @@ pub async fn extract_fulltext(state: State<'_, AppState>, article_id: i64) -> Ap
     let conn = state.db.lock().await;
     db::set_extracted_html(&conn, article_id, &extracted, image_url.as_deref())?;
     Ok(extracted)
+}
+
+// ─────────────────────────── discussions ───────────────────────────
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A thread for the reader's comments sheet: when it was fetched, and why a
+/// refresh failed when this is the cached copy shown instead.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscussionView {
+    thread: discussion::Thread,
+    fetched_at: i64,
+    refresh_error: Option<String>,
+}
+
+/// The thread behind an article's comments: the cached copy while it is
+/// fresh (ten minutes), else a fetch from the site, which is cached for next
+/// time. `refresh` skips the fresh copy (the sheet's refresh button). When
+/// the site can't be reached, a cached copy of any age is shown with the
+/// error; with none, the error goes to the sheet's retry state.
+#[tauri::command]
+pub async fn get_discussion(
+    state: State<'_, AppState>,
+    site: String,
+    id: String,
+    refresh: bool,
+) -> AppResult<DiscussionView> {
+    let thread_ref = ThreadRef::new(&site, &id)?;
+    let now = unix_now();
+    let cached = {
+        let conn = state.read().await;
+        discussion::cached(&conn, &thread_ref)?
+    };
+    if let Some(c) = cached.as_ref().filter(|c| !refresh && c.is_fresh(now)) {
+        return Ok(DiscussionView {
+            thread: c.thread.clone(),
+            fetched_at: c.fetched_at,
+            refresh_error: None,
+        });
+    }
+    match thread_ref.fetch(&state.http()).await {
+        Ok(thread) => {
+            let conn = state.db.lock().await;
+            if let Err(e) = discussion::store(&conn, &thread, now) {
+                log::warn!("discussion: could not cache {site}/{id}: {e}");
+            }
+            Ok(DiscussionView {
+                thread,
+                fetched_at: now,
+                refresh_error: None,
+            })
+        }
+        Err(e) => match cached {
+            Some(c) => Ok(DiscussionView {
+                thread: c.thread,
+                fetched_at: c.fetched_at,
+                refresh_error: Some(e.to_string()),
+            }),
+            None => Err(e),
+        },
+    }
+}
+
+/// The comment ids shown on earlier visits to a thread, or `None` if it was
+/// never opened.
+#[tauri::command]
+pub async fn discussion_seen(
+    state: State<'_, AppState>,
+    site: String,
+    id: String,
+) -> AppResult<Option<Vec<String>>> {
+    let thread_ref = ThreadRef::new(&site, &id)?;
+    let conn = state.read().await;
+    discussion::seen(&conn, &thread_ref)
+}
+
+/// Record a visit to a thread: `ids` are the comments it showed.
+#[tauri::command]
+pub async fn mark_discussion_seen(
+    state: State<'_, AppState>,
+    site: String,
+    id: String,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    let thread_ref = ThreadRef::new(&site, &id)?;
+    let conn = state.db.lock().await;
+    discussion::mark_seen(&conn, &thread_ref, &ids, unix_now())
 }
 
 // ─────────────────────────── image download ───────────────────────────

@@ -6,7 +6,7 @@
 // `papr-core` (shared with the agent CLI). Re-export them under their original
 // crate paths so the rest of the app keeps referring to `crate::db`,
 // `crate::ingestion`, etc. unchanged.
-pub use papr_core::{ai, db, error, extraction, ingestion, models, opml, sanitize, sync};
+pub use papr_core::{ai, db, discussion, error, extraction, ingestion, models, opml, sanitize, sync};
 
 mod backing;
 mod commands;
@@ -343,6 +343,9 @@ pub fn run() {
             commands::update_highlight_note,
             commands::set_highlight_color,
             commands::delete_highlight,
+            commands::get_discussion,
+            commands::discussion_seen,
+            commands::mark_discussion_seen,
             page_view::open_page_view,
             page_view::set_page_view_bounds,
             page_view::set_page_view_visible,

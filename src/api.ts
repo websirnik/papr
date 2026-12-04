@@ -9,6 +9,8 @@ import type {
   ArticleQuery,
   ArticleSummary,
   DiscoveryResult,
+  DiscussionSite,
+  DiscussionView,
   Feed,
   Folder,
   Highlight,
@@ -23,6 +25,19 @@ import type {
   Tag,
   TranslateEvent,
 } from "./types";
+
+// ── discussions (the reader's comments sheet) ──
+/** A thread for the comments sheet: cached for ten minutes, `refresh` asks the
+ *  site again. Rejects only when the site can't be reached and nothing is
+ *  cached. */
+export const getDiscussion = (site: DiscussionSite, id: string, refresh = false) =>
+  invoke<DiscussionView>("get_discussion", { site, id, refresh });
+/** Comment ids shown on earlier visits, or null if the thread was never opened. */
+export const discussionSeen = (site: DiscussionSite, id: string) =>
+  invoke<string[] | null>("discussion_seen", { site, id });
+/** Record a visit: these comments have now been shown. */
+export const markDiscussionSeen = (site: DiscussionSite, id: string, ids: string[]) =>
+  invoke<void>("mark_discussion_seen", { site, id, ids });
 
 // ── folders ──
 export const listFolders = () => invoke<Folder[]>("list_folders");

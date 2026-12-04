@@ -3048,3 +3048,271 @@ button { font-family: inherit; }
 }
 .hl-export-menu .ctx-item:disabled,
 .send-to-menu .ctx-item:disabled { opacity: 0.5; cursor: default; }
+
+/* ── Comments sheet (CommentsSheet.tsx) ──────────────────────────────────
+   A discussion thread in a bottom sheet over the reading area. The sheet
+   sets its height on .reader-stage as --sheet-h; the article reserves that
+   much room below its last line, and the in-app web view ends above it. */
+.reader-stage > .reader-webview { bottom: var(--sheet-h, 0px); }
+.reader-stage > .reader-scroll .article {
+  padding-bottom: calc(96px + var(--sheet-h, 0px));
+}
+
+.comments-sheet {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--reader);
+  border-top: 1px solid var(--hair-strong);
+  box-shadow: 0 -12px 32px oklch(0.15 0.03 50 / 0.07);
+  overflow: hidden;
+  transition: height .28s cubic-bezier(.22,.61,.36,1);
+}
+.comments-sheet.hidden { border: 0; box-shadow: none; }
+.comments-sheet.dragging { transition: none; user-select: none; }
+.comments-sheet.full { box-shadow: none; }
+:root[data-reduce-motion="true"] .comments-sheet { transition: none; }
+
+/* Peek bar: the closed sheet. The whole bar drags up; a click opens it. */
+.cs-peek {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px 0 18px;
+  font-size: 12.5px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cs-peek-open {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cs-peek-open:hover .cs-count { text-decoration: underline; text-underline-offset: 3px; }
+.cs-peek-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.cs-peek-chevron { color: var(--muted-2); transform: rotate(180deg); flex-shrink: 0; }
+
+.cs-count { color: var(--ink); font-weight: 600; }
+.cs-points, .cs-new-count, .cs-updated { white-space: nowrap; }
+.cs-points::before, .cs-new-count::before, .cs-updated::before {
+  content: "·";
+  margin-right: 9px;
+  color: var(--muted-2);
+}
+.cs-points { color: var(--muted); }
+/* The one accented thing in the sheet: what's new since the last visit. */
+.cs-new-count { color: var(--accent-ink); font-weight: 600; }
+.cs-updated { color: var(--muted-2); font-family: var(--mono); font-size: 11px; }
+.cs-muted { color: var(--muted); }
+
+.cs-site-link {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.cs-site-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.cs-text-btn {
+  flex-shrink: 0;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cs-text-btn:hover { background: var(--hover); color: var(--ink); }
+
+/* Open sheet: a grab handle and the header, then the thread. */
+.cs-head {
+  flex-shrink: 0;
+  padding: 5px 12px 7px 18px;
+  border-bottom: 1px solid var(--hair);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.comments-sheet.dragging .cs-head { cursor: grabbing; }
+.cs-grabber {
+  width: 34px;
+  height: 4px;
+  margin: 0 auto 5px;
+  border-radius: 2px;
+  background: var(--hair-strong);
+}
+.cs-head-row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.cs-head .tb-btn { width: 28px; height: 28px; }
+.cs-summary {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.cs-inner {
+  position: relative;
+  max-width: calc(var(--reader-width, 680px) + 80px);
+  margin: 0 auto;
+}
+.cs-state {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.cs-skeleton { padding-top: 12px; }
+.cs-sk-row { padding: 10px 20px 8px; }
+
+/* One comment. Rows sit edge to edge so the depth rails run on unbroken. */
+.cm-slot { position: absolute; top: 0; left: 0; width: 100%; }
+.cm {
+  position: relative;
+  padding: 8px 20px 8px calc(20px + var(--indent, 0px));
+}
+.cm.top { padding-top: 18px; }
+/* Collapsed rows are one line each: a run of them ("Collapse all") reads as
+   an index of the threads, not a sparse list. */
+.cm.top.collapsed { padding-top: 9px; }
+.cm.collapsed { padding-bottom: 6px; }
+.cm.collapsed .cm-head { margin-bottom: 0; }
+.cm.current { background: var(--selected); }
+.cm-rail {
+  position: absolute;
+  top: 0; bottom: 0;
+  left: calc(20px + var(--rail, 0px) - 2px);
+  width: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.cm-rail::before {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0;
+  left: 5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--muted-2) 45%, transparent);
+}
+.cm-rail:hover::before { left: 4.5px; width: 2px; background: var(--muted-2); }
+
+.cm-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 3px;
+  font-family: var(--ui);
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.cm-author { color: var(--ink-2); font-weight: 600; }
+.cm-head:hover .cm-author { color: var(--ink); }
+.cm-op {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--ink-2);
+  padding: 0 4px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 3px;
+}
+.cm-time { font-family: var(--mono); font-size: 11px; color: var(--muted-2); }
+.cm-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+.cm-new::before {
+  content: "";
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.cm-hidden { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.cm-gone { font-style: italic; color: var(--muted-2); }
+/* Where vote / reply actions would go: pushed to the row's far end. */
+.cm-actions { margin-left: auto; display: inline-flex; gap: 4px; }
+
+.cm-body {
+  font-family: var(--reader-font);
+  font-size: calc(var(--reader-size, 17px) * 0.88 + var(--reader-font-adjust, 0px));
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.cm-body p,
+.cm-body blockquote,
+.cm-body pre { margin: 0 0 0.6em; }
+.cm-body > :last-child { margin-bottom: 0; }
+/* HN quotes keep their ">"; the rail and the softer ink mark them. */
+.cm-body blockquote {
+  padding-left: 11px;
+  border-left: 2px solid var(--hair-strong);
+  color: var(--ink-2);
+}
+.cm-body blockquote i { font-style: normal; }
+.cm-body code { font-family: var(--mono); font-size: 0.86em; }
+.cm-body pre {
+  padding: 9px 12px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.cm-body a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--muted-2);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.cm-body a:hover { text-decoration-color: var(--accent); }

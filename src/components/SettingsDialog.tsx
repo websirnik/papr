@@ -773,6 +773,15 @@ function ReadingSection() {
             onChange={(v) => setPref({ linkTarget: v })}
           />
         </Row>
+        <Row
+          label={t("settings.reading.commentsPeek")}
+          desc={t("settings.reading.commentsPeekDesc")}
+        >
+          <Toggle
+            checked={prefs.commentsPeek}
+            onChange={(v) => setPref({ commentsPeek: v })}
+          />
+        </Row>
       </div>
     </>
   );

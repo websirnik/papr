@@ -23,6 +23,8 @@ import ResizeHandle from "./ResizeHandle";
 import HighlightLayer from "./HighlightLayer";
 import ContextMenu, { type MenuEntry } from "./ContextMenu";
 import Lightbox from "./Lightbox";
+import CommentsSheet from "./CommentsSheet";
+import { isThreadPage } from "../lib/discussion";
 
 interface Props {
   onToast: (msg: string) => void;
@@ -241,6 +243,28 @@ export default function Reader({ onToast }: Props) {
   const a: ArticleDetail | undefined = article.data;
   const viewMode: "reader" | "web" = a && webFor === a.id ? "web" : "reader";
 
+  // A thread the reader shows natively (Hacker News): its comments sheet
+  // (CommentsSheet) instead of the comments page. Fetched as soon as the
+  // article opens when the sheet's peek bar shows its count, and for a text
+  // post (Ask HN …), whose body is the post's own text from the thread.
+  const discussion = a?.discussion ?? null;
+  const textPost = !!(a && discussion && isThreadPage(a.url, discussion));
+  const commentsPeek = useUi((s) => s.prefs.commentsPeek);
+  const commentsOpen = useUi((s) => s.commentsOpen);
+  const setCommentsOpen = useUi((s) => s.setCommentsOpen);
+  const discussionQuery = useQuery({
+    queryKey: ["discussion", discussion?.site, discussion?.id],
+    queryFn: () => api.getDiscussion(discussion!.site, discussion!.id),
+    enabled: discussion != null && (commentsPeek || commentsOpen || textPost),
+    // The backend caches a thread for ten minutes too; this keeps reopening
+    // one within a session free of even the IPC round trip.
+    staleTime: 10 * 60_000,
+    gcTime: 30 * 60_000,
+    retry: 1,
+  });
+  // The sheet covers the whole reading area: the in-app web view hides.
+  const [sheetCovers, setSheetCovers] = useState(false);
+
   // Feed list, so the article's source feed can be checked for its per-feed
   // auto-translate flag. Shared cache key with the sidebar — no extra fetch.
   const feeds = useQuery({ queryKey: ["feeds"], queryFn: api.listFeeds });
@@ -255,8 +279,16 @@ export default function Reader({ onToast }: Props) {
     a && feeds.data
       ? feeds.data.find((f) => f.id === a.feedId)?.openMode ?? null
       : undefined;
+  // A story with a native thread opens as extracted full text unless its
+  // feed says otherwise: the feed itself (hnrss) only carries links. A text
+  // post has no other page to extract; its body comes from the thread.
+  const fallbackOpenMode = discussion
+    ? textPost
+      ? "reader"
+      : "extracted"
+    : defaultOpenMode;
   const openMode =
-    feedOpenMode === undefined ? undefined : feedOpenMode ?? defaultOpenMode;
+    feedOpenMode === undefined ? undefined : feedOpenMode ?? fallbackOpenMode;
 
   const readMinutes = useMemo(() => {
     return estimateReadMinutes(bodyPlainText(a?.extractedHtml || a?.contentHtml || ""));
@@ -307,7 +339,7 @@ export default function Reader({ onToast }: Props) {
   // below).
   const modalOpen = useUi((s) => s.modalOpen);
   const menuOpen = useUi((s) => s.menuOpen);
-  const overlayOpen = modalOpen || menuOpen || aiOpen || tagPick != null;
+  const overlayOpen = modalOpen || menuOpen || aiOpen || tagPick != null || sheetCovers;
   // Read the latest values inside the lifecycle effect without making them
   // dependencies — overlays toggle visibility (below), never the webview's
   // life, and a URL change navigates the open view rather than rebuilding it.
@@ -581,8 +613,13 @@ export default function Reader({ onToast }: Props) {
 
   const hasExtracted = !!a?.extractedHtml;
   const canTranslate = !!(a?.extractedHtml || a?.contentHtml);
+  // A text post's body is the post itself, from its thread (the feed's
+  // description only links to it).
+  const textPostHtml = textPost ? discussionQuery.data?.thread.textHtml ?? null : null;
   const baseBody =
-    (showExtracted && a?.extractedHtml ? a.extractedHtml : a?.contentHtml) || "";
+    (showExtracted && a?.extractedHtml
+      ? a.extractedHtml
+      : textPostHtml ?? a?.contentHtml) || "";
   const jobForTarget = job && job.lang === targetLang ? job : undefined;
   const translating = jobForTarget?.status === "translating";
   const cachedValid = !!a?.translatedHtml && a.translatedLang === targetLang;
@@ -668,6 +705,8 @@ export default function Reader({ onToast }: Props) {
   useEffect(() => {
     if (openMode !== "extracted" || !a || !a.url || a.extractedHtml) return;
     if (autoExtractedRef.current === a.id || extract.isPending) return;
+    // A text post's link is its own thread: nothing to extract.
+    if (textPost) return;
     // Measure the *decoded* text, not the raw markup. A bare `<[^>]+>` tag
     // strip leaves HTML entities intact, so an entity-heavy stub
     // (`&nbsp;`-padded copy, `&mdash;`/`&amp;` runs) is over-counted — a
@@ -677,14 +716,15 @@ export default function Reader({ onToast }: Props) {
     // cleanly, the same measurement the reading-time estimate already uses.
     // An explicit per-feed "extracted" skips the bar entirely — the user asked
     // for the page's own text even when the feed body looks complete.
-    if (feedOpenMode !== "extracted") {
+    // A story with a native thread skips it too: its feed body is only links.
+    if (feedOpenMode !== "extracted" && !discussion) {
       const plain = bodyPlainText(a.contentHtml || "").trim();
       if (plain.length >= 800) return; // feed already delivers the full text
     }
     autoExtractedRef.current = a.id;
     extract.mutate(a.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [a?.id, a?.extractedHtml, openMode, feedOpenMode]);
+  }, [a?.id, a?.extractedHtml, openMode, feedOpenMode, textPost, discussion]);
 
   // Per-feed auto-translate: when the article's source feed opts in, translate
   // it into the configured target the moment it opens. Fires once per article
@@ -894,16 +934,35 @@ export default function Reader({ onToast }: Props) {
 
   const ytId = a.sourceType === "youtube" ? youtubeId(a.url) : null;
 
-  const commentsShown = browse?.kind === "comments";
+  const commentsShown = discussion ? commentsOpen : browse?.kind === "comments";
   const originalShown = viewMode === "web" && !browse;
   // The comments button is an explicit "show me the thread here" action, so it
   // opens in-app whatever "Open links in" says; ⌘/Ctrl- or middle-click (or a
-  // second press, to go back) behave as everywhere else.
+  // second press, to go back) behave as everywhere else. A native thread
+  // opens in the comments sheet instead of the page.
   const toggleComments = (external: boolean) => {
     if (!a.commentsUrl) return;
     if (external) openUrl(a.commentsUrl).catch(() => {});
+    else if (discussion) setCommentsOpen(!commentsOpen);
     else if (commentsShown) closeBrowse();
     else openBrowse({ url: a.commentsUrl, kind: "comments" });
+  };
+  // Links in comments follow "Open links in", like links in the article; in
+  // the app they open above the sheet, which stays where it is.
+  const commentLinkClick = makeLinkClickHandler(
+    a.commentsUrl,
+    linkTarget === "inApp" ? (url) => openBrowse({ url, kind: "link" }) : null,
+  );
+  // "View on HN": the thread's page, in the app (the sheet settles to its bar
+  // so the page has the room) or, per the setting or a ⌘/middle-click, in
+  // the browser.
+  const viewThreadPage = (url: string, e: React.MouseEvent) => {
+    if (linkTarget === "external" || wantsExternal(e)) {
+      openUrl(url).catch(() => {});
+      return;
+    }
+    setCommentsOpen(false);
+    openBrowse({ url, kind: "comments" });
   };
   const shownPage = pageUrl ?? webUrl ?? "";
 
@@ -1314,6 +1373,21 @@ export default function Reader({ onToast }: Props) {
               effect above measures it and positions the webview to match. */}
           <div className="reader-webview-host" ref={pageHostRef} />
         </div>
+      )}
+      {discussion && (
+        <CommentsSheet
+          // Keyed by article: each thread opens on its own state, and its
+          // "new since last visit" snapshot is read afresh.
+          key={a.id}
+          threadRef={discussion}
+          query={discussionQuery}
+          open={commentsOpen}
+          peek={commentsPeek}
+          onOpenChange={setCommentsOpen}
+          onLinkClick={commentLinkClick}
+          onViewOnSite={viewThreadPage}
+          onCoverChange={setSheetCovers}
+        />
       )}
       </div>
 
