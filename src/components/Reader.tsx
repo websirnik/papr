@@ -12,7 +12,7 @@ import { renderMarkdown } from "../lib/markdown";
 import { imageDataUrl } from "../lib/imageBytes";
 import { fullDate } from "../lib/feedMeta";
 import { isMac } from "../lib/platform";
-import { isWebUrl, routeLink } from "../lib/linkRouting";
+import { isWebUrl, routeLink, wantsExternal } from "../lib/linkRouting";
 import { reportError, toast } from "../toast";
 import { tagColor } from "../lib/tagColors";
 import type { ArticleDetail } from "../types";
@@ -893,7 +893,17 @@ export default function Reader({ onToast }: Props) {
 
   const ytId = a.sourceType === "youtube" ? youtubeId(a.url) : null;
 
+  const commentsShown = browse?.kind === "comments";
   const originalShown = viewMode === "web" && !browse;
+  // The comments button is an explicit "show me the thread here" action, so it
+  // opens in-app whatever "Open links in" says; ⌘/Ctrl- or middle-click (or a
+  // second press, to go back) behave as everywhere else.
+  const toggleComments = (external: boolean) => {
+    if (!a.commentsUrl) return;
+    if (external) openUrl(a.commentsUrl).catch(() => {});
+    else if (commentsShown) closeBrowse();
+    else openBrowse({ url: a.commentsUrl, kind: "comments" });
+  };
   const shownPage = pageUrl ?? webUrl ?? "";
 
   return (
@@ -982,6 +992,22 @@ export default function Reader({ onToast }: Props) {
           bodyVersion={displayBody}
         />
         <div className="tb-btn spacer" />
+        {a.commentsUrl && (
+          <button
+            className={`tb-btn ${commentsShown ? "on" : ""}`}
+            title={t("reader.tbComments")}
+            aria-label={t("reader.tbComments")}
+            aria-pressed={commentsShown}
+            onClick={(e) => toggleComments(wantsExternal(e))}
+            onAuxClick={(e) => {
+              if (e.button !== 1) return;
+              e.preventDefault();
+              toggleComments(true);
+            }}
+          >
+            <Icon name="message" size={16} />
+          </button>
+        )}
         {a.url && (
           <button
             className={`tb-btn ${originalShown ? "on" : ""}`}

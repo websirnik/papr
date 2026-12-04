@@ -13,7 +13,7 @@ import { useArticleActions } from "./hooks/articleActions";
 import { readCurrentItems } from "./lib/currentList";
 import { checkForUpdates } from "./lib/updater";
 import { useToasts, toast as toastApi, reportError } from "./toast";
-import type { ArticleQuery, ArticleSummary, Feed } from "./types";
+import type { ArticleDetail, ArticleQuery, ArticleSummary, Feed } from "./types";
 import Sidebar from "./components/Sidebar";
 import ArticleList from "./components/ArticleList";
 import Reader from "./components/Reader";
@@ -487,6 +487,18 @@ export default function App() {
             st.setAiOpen(!st.aiOpen);
           }
           break;
+        case "c": {
+          // Toggle the open article's comments thread in the reader's in-app
+          // web view — only when it has one (the reader's comments button).
+          const id = st.selectedArticleId;
+          const detail =
+            id != null ? qc.getQueryData<ArticleDetail>(["article", id]) : undefined;
+          if (!detail?.commentsUrl) break;
+          e.preventDefault();
+          if (st.browse?.kind === "comments") st.closeBrowse();
+          else st.openBrowse({ url: detail.commentsUrl, kind: "comments" });
+          break;
+        }
         case "f": e.preventDefault(); st.setFocusMode(!st.focusMode); break;
         case "v": e.preventDefault(); st.toggleUnreadOnly(); break;
         case "a":

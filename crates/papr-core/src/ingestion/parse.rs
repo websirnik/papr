@@ -1,6 +1,7 @@
 //! Feed parsing (RSS / Atom / JSON Feed via `feed-rs`), feed auto-discovery,
 //! and source-type detection for the multi-source aggregation feature.
 
+use crate::comments::{self, ItemComments};
 use crate::db::NewArticle;
 use crate::error::AppResult;
 use crate::models::{Enclosure, SourceType};
@@ -38,10 +39,23 @@ pub fn parse_feed(bytes: &[u8], base_url: &str) -> AppResult<ParsedFeed> {
         .parse(bytes)?;
 
     let site_url = pick_site_url(&raw.links).or_else(|| Some(base_url.to_string()));
+    // `feed-rs` drops RSS `<comments>`, so read it from the raw document. Each
+    // RSS `<item>` becomes exactly one entry, in order, so equal counts pair
+    // them by position; otherwise fall back to matching on the item link.
+    let item_comments = comments::rss_item_comments(bytes);
+    let aligned = item_comments.len() == raw.entries.len();
     let articles = raw
         .entries
         .iter()
-        .filter_map(|e| map_entry(e, site_url.as_deref().unwrap_or(base_url)))
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let explicit = if aligned {
+                item_comments[i].comments.clone()
+            } else {
+                comments_by_link(&item_comments, e)
+            };
+            map_entry(e, site_url.as_deref().unwrap_or(base_url), explicit)
+        })
         .collect();
 
     Ok(ParsedFeed {
@@ -51,6 +65,15 @@ pub fn parse_feed(bytes: &[u8], base_url: &str) -> AppResult<ParsedFeed> {
         icon: raw.icon.or(raw.logo).map(|i| i.uri),
         articles,
     })
+}
+
+/// The `<comments>` of the RSS item whose `<link>` matches entry `e`'s.
+fn comments_by_link(items: &[ItemComments], e: &Entry) -> Option<String> {
+    let link = e.links.first()?.href.trim();
+    items
+        .iter()
+        .find(|it| it.link.as_deref().map(str::trim) == Some(link))
+        .and_then(|it| it.comments.clone())
 }
 
 fn pick_site_url(links: &[feed_rs::model::Link]) -> Option<String> {
@@ -121,7 +144,33 @@ pub fn clamp_publish_date(
     }
 }
 
-fn map_entry(e: &Entry, base: &str) -> Option<NewArticle> {
+/// The entry's discussion page: an explicit RSS `<comments>` (resolved
+/// against the feed's base, http(s) only), then an Atom
+/// `<link rel="replies" type="text/html">`, then the Hacker News fallbacks
+/// (see `comments.rs`).
+fn pick_comments_url(
+    e: &Entry,
+    explicit: Option<&str>,
+    base: &str,
+    url: Option<&str>,
+    guid: &str,
+    raw_html: &str,
+) -> Option<String> {
+    explicit
+        .and_then(|c| comments::web_url(&resolve_url(c.trim(), base)))
+        .or_else(|| {
+            e.links
+                .iter()
+                .find(|l| {
+                    l.rel.as_deref() == Some("replies")
+                        && l.media_type.as_deref().is_none_or(|t| t.contains("html"))
+                })
+                .and_then(|l| comments::web_url(&resolve_url(&l.href, base)))
+        })
+        .or_else(|| comments::hn_fallback(url, Some(guid), Some(raw_html)))
+}
+
+fn map_entry(e: &Entry, base: &str, explicit_comments: Option<String>) -> Option<NewArticle> {
     // Resolve a relative entry link against the feed's base URL — see
     // `resolve_url`. Done before `guid` falls back to the URL so the dedup
     // key is the absolute form too.
@@ -167,6 +216,14 @@ fn map_entry(e: &Entry, base: &str) -> Option<NewArticle> {
         Some(sanitize::sanitize(&raw_html, Some(base)))
     };
     let body_text = sanitize::html_to_text(&raw_html);
+    let comments_url = pick_comments_url(
+        e,
+        explicit_comments.as_deref(),
+        base,
+        url.as_deref(),
+        &guid,
+        &raw_html,
+    );
 
     let summary = e
         .summary
@@ -250,6 +307,7 @@ fn map_entry(e: &Entry, base: &str) -> Option<NewArticle> {
         image_url,
         published_at,
         enclosures,
+        comments_url,
     })
 }
 
@@ -510,6 +568,117 @@ mod tests {
         );
         // The URL itself is still captured verbatim (its token differs).
         assert_ne!(a.articles[0].url, b.articles[0].url);
+    }
+
+    // ── comments links (Hacker News first, generic `<comments>`) ──
+
+    /// Shape of a news.ycombinator.com/rss item, verbatim apart from ids.
+    const HN_OFFICIAL: &str = r#"<rss version="2.0"><channel><title>Hacker News</title>
+        <link>https://news.ycombinator.com/</link>
+        <item><title>Prelude 9B open European model</title>
+          <link>https://openeurollm.eu/blog/prelude-announcement</link>
+          <pubDate>Thu, 03 Dec 2026 17:32:51 +0000</pubDate>
+          <comments>https://news.ycombinator.com/item?id=50749376</comments>
+          <description><![CDATA[<a href="https://news.ycombinator.com/item?id=50749376">Comments</a>]]></description>
+        </item>
+        <item><title>Ask HN: Something</title>
+          <link>https://news.ycombinator.com/item?id=50749999</link>
+          <pubDate>Thu, 03 Dec 2026 18:00:00 +0000</pubDate>
+          <comments>https://news.ycombinator.com/item?id=50749999</comments>
+          <description><![CDATA[<a href="https://news.ycombinator.com/item?id=50749999">Comments</a>]]></description>
+        </item>
+        </channel></rss>"#;
+
+    /// Shape of an hnrss.org item (`https://hnrss.org/newest?points=200`).
+    fn hnrss_item(with_comments_element: bool) -> String {
+        let comments = if with_comments_element {
+            "<comments>https://news.ycombinator.com/item?id=50751083</comments>"
+        } else {
+            ""
+        };
+        format!(
+            r#"<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+            <title>Hacker News: Newest</title><link>https://news.ycombinator.com/newest</link>
+            <item><title><![CDATA[NixOS 26.11]]></title><description><![CDATA[
+<p>Article URL: <a href="https://nixos.org/blog/announcements/2026/nixos-2611/">https://nixos.org/blog/announcements/2026/nixos-2611/</a></p>
+<p>Comments URL: <a href="https://news.ycombinator.com/item?id=50751083">https://news.ycombinator.com/item?id=50751083</a></p>
+<p>Points: 301</p>
+<p># Comments: 124</p>
+]]></description><pubDate>Thu, 03 Dec 2026 19:24:34 +0000</pubDate>
+            <link>https://nixos.org/blog/announcements/2026/nixos-2611/</link>
+            <dc:creator>lostmsu</dc:creator>{comments}
+            <guid isPermaLink="false">article-50751083</guid></item>
+            </channel></rss>"#
+        )
+    }
+
+    #[test]
+    fn rss_comments_element_becomes_the_comments_url() {
+        let p = super::parse_feed(HN_OFFICIAL.as_bytes(), "https://news.ycombinator.com/rss").unwrap();
+        assert_eq!(
+            p.articles[0].comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=50749376")
+        );
+        // An Ask HN item links to its own thread.
+        assert_eq!(
+            p.articles[1].comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=50749999")
+        );
+    }
+
+    #[test]
+    fn generic_comments_element_is_not_hn_specific() {
+        let rss = br#"<rss version="2.0"><channel><title>Blog</title><link>https://blog.example.com/</link>
+            <item><title>Post</title><link>https://blog.example.com/post</link>
+              <guid>post-1</guid><comments>/post#comments</comments></item>
+            <item><title>No comments</title><link>https://blog.example.com/quiet</link>
+              <guid>post-2</guid></item>
+            <item><title>Mail</title><guid>post-3</guid><comments>mailto:me@example.com</comments></item>
+            </channel></rss>"#;
+        let p = super::parse_feed(rss, "https://blog.example.com/feed").unwrap();
+        // Relative `<comments>` resolves against the feed's site.
+        assert_eq!(
+            p.articles[0].comments_url.as_deref(),
+            Some("https://blog.example.com/post#comments")
+        );
+        assert_eq!(p.articles[1].comments_url, None, "an item without <comments> has none");
+        assert_eq!(p.articles[2].comments_url, None, "non-http(s) links are dropped");
+    }
+
+    #[test]
+    fn hnrss_comments_element_and_description_fallback() {
+        let with = super::parse_feed(hnrss_item(true).as_bytes(), "https://hnrss.org/newest").unwrap();
+        assert_eq!(
+            with.articles[0].comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=50751083")
+        );
+        // Without the element (and with a guid that isn't an HN URL), the
+        // "Comments URL:" line in the description still yields the thread.
+        let without =
+            super::parse_feed(hnrss_item(false).as_bytes(), "https://hnrss.org/newest").unwrap();
+        assert_eq!(
+            without.articles[0].comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=50751083")
+        );
+    }
+
+    #[test]
+    fn atom_replies_link_is_a_comments_url() {
+        let atom = br#"<?xml version="1.0"?>
+            <feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><id>urn:a</id>
+              <updated>2026-01-01T00:00:00Z</updated>
+              <entry><title>E</title><id>urn:e</id><updated>2026-01-01T00:00:00Z</updated>
+                <link href="https://example.com/e"/>
+                <link rel="replies" type="text/html" href="https://example.com/e#comments"/>
+              </entry>
+              <entry><title>F</title><id>urn:f</id><updated>2026-01-01T00:00:00Z</updated>
+                <link href="https://example.com/f"/>
+                <link rel="replies" type="application/atom+xml" href="https://example.com/f/comments.atom"/>
+              </entry>
+            </feed>"#;
+        let p = super::parse_feed(atom, "https://example.com/atom").unwrap();
+        assert_eq!(p.articles[0].comments_url.as_deref(), Some("https://example.com/e#comments"));
+        assert_eq!(p.articles[1].comments_url, None, "a comments *feed* is not a page");
     }
 
     #[test]

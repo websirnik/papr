@@ -343,8 +343,34 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     MIGRATIONS.to_latest(&mut conn)?;
+    ensure_fork_columns(&conn)?;
     register_functions(&conn)?;
     Ok(conn)
+}
+
+/// Fork-local, purely additive columns, applied *outside* the versioned
+/// `MIGRATIONS` chain on purpose.
+///
+/// A new `M::up` would bump `user_version` past 21, and upstream Papr 0.16.1
+/// (app and `papr` CLI) refuses to open a database whose version is newer than
+/// it knows — so one launch of this build would lock the stock app out of the
+/// library. A nullable column added in place leaves `user_version` alone:
+/// upstream opens the file as before and, since every query names its columns,
+/// simply never sees this one (its inserts leave it NULL, and the reader's
+/// Hacker News fallback still recovers HN links for those rows). Keeping the
+/// version slots untouched also means a later upstream v22 still lands cleanly
+/// on top. Idempotent: a no-op once the column exists.
+fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
+    let has_comments_url: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('articles') WHERE name = 'comments_url')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_comments_url {
+        // The RSS `<comments>` discussion page (Hacker News thread, …).
+        conn.execute_batch("ALTER TABLE articles ADD COLUMN comments_url TEXT;")?;
+    }
+    Ok(())
 }
 
 /// Open a read-only connection for the UI query pool. Under WAL these run
@@ -1027,6 +1053,9 @@ pub struct NewArticle {
     pub image_url: Option<String>,
     pub published_at: Option<String>,
     pub enclosures: Vec<Enclosure>,
+    /// The item's discussion page (RSS `<comments>` or a fallback — see
+    /// `comments.rs`), if any.
+    pub comments_url: Option<String>,
 }
 
 /// True if `rule` (scoped to `feed_id`) matches the incoming article `a`.
@@ -1080,6 +1109,18 @@ pub fn upsert_article(
     dedup: bool,
     rules: &[Rule],
 ) -> AppResult<bool> {
+    // Fill in (or follow a change to) the comments link of an article this
+    // feed already delivered — rows stored before the column existed, or by a
+    // build that doesn't write it, get theirs on the next refresh. Runs before
+    // every early return below, since an existing row is exactly what makes
+    // the dedup / conflict paths bail. Only writes when the value differs.
+    if let Some(comments_url) = a.comments_url.as_deref() {
+        conn.execute(
+            "UPDATE articles SET comments_url = ?3
+             WHERE feed_id = ?1 AND guid = ?2 AND comments_url IS NOT ?3",
+            params![feed_id, a.guid, comments_url],
+        )?;
+    }
     if dedup {
         if let Some(url) = a.url.as_deref().filter(|u| !u.is_empty()) {
             let exists: bool = conn.query_row(
@@ -1126,13 +1167,13 @@ pub fn upsert_article(
     let n = tx.execute(
         "INSERT INTO articles
             (feed_id, guid, url, title, author, summary, content_html, body_text,
-             image_url, published_at, is_read, is_starred)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             image_url, published_at, is_read, is_starred, comments_url)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(feed_id, guid) DO NOTHING",
         params![
             feed_id, a.guid, a.url, a.title, a.author, a.summary,
             a.content_html, a.body_text, a.image_url, a.published_at,
-            start_read, start_starred
+            start_read, start_starred, a.comments_url
         ],
     )?;
     if n == 0 {
@@ -1427,10 +1468,19 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
         "SELECT a.id, a.feed_id, f.title, f.source_type, a.title, a.author, a.url,
                 a.content_html, a.extracted_html, a.image_url, a.published_at,
                 a.is_read, a.is_starred, a.read_later, a.ai_summary,
-                a.translated_html, a.translated_lang
+                a.translated_html, a.translated_lang, a.guid, a.comments_url
          FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ?1",
         params![id],
         |r| {
+            let url: Option<String> = r.get(6)?;
+            let content_html: Option<String> = r.get(7)?;
+            let guid: String = r.get(17)?;
+            let comments_url = crate::comments::resolve_stored(
+                r.get(18)?,
+                url.as_deref(),
+                Some(&guid),
+                content_html.as_deref(),
+            );
             Ok(ArticleDetail {
                 id: r.get(0)?,
                 feed_id: r.get(1)?,
@@ -1438,8 +1488,8 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
                 source_type: r.get(3)?,
                 title: r.get(4)?,
                 author: r.get(5)?,
-                url: r.get(6)?,
-                content_html: r.get(7)?,
+                url,
+                content_html,
                 extracted_html: r.get(8)?,
                 image_url: r.get(9)?,
                 published_at: r.get(10)?,
@@ -1449,6 +1499,7 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
                 ai_summary: r.get(14)?,
                 translated_html: r.get(15)?,
                 translated_lang: r.get(16)?,
+                comments_url,
                 enclosures: Vec::new(),
                 tags: Vec::new(),
             })
@@ -2546,6 +2597,9 @@ mod tests {
             } else {
                 let conn = result.unwrap();
                 assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 21);
+                // The fork's comments column is added without touching
+                // user_version, so upstream 0.16.1 still opens the file.
+                assert!(conn.prepare("SELECT comments_url FROM articles").is_ok());
                 if version > 0 {
                     let values: (String,i64,i64) = conn.query_row("SELECT title,custom_favicon,position FROM feeds WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
                     assert_eq!(values, ("Preserved".into(), i64::from(version>=20), if version>=21 {42} else {0}));
@@ -2554,6 +2608,93 @@ mod tests {
             }
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn fork_columns_keep_the_database_openable_by_upstream() {
+        let path = std::env::temp_dir().join(format!(
+            "papr-fork-columns-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        drop(open(&path).unwrap());
+        // Re-opening is a no-op (no duplicate-column error) …
+        drop(open(&path).unwrap());
+        // … and what upstream 0.16.1 runs on open — the same migration chain,
+        // which errors on a newer user_version — still succeeds, and its
+        // explicit-column insert leaves the new column NULL.
+        let mut conn = Connection::open(&path).unwrap();
+        MIGRATIONS.to_latest(&mut conn).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 21);
+        conn.execute("INSERT INTO feeds(id,feed_url,title) VALUES(1,'https://e.com/rss','E')", []).unwrap();
+        conn.execute("INSERT INTO articles(feed_id,guid,title) VALUES(1,'g','T')", []).unwrap();
+        let v: Option<String> = conn.query_row("SELECT comments_url FROM articles", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, None);
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn comments_url_is_stored_backfilled_and_derived() {
+        let (conn, _) = test_db();
+        let feed_id = insert_feed(&conn, "https://hnrss.org/newest", None, "HN", None, SourceType::Rss, None).unwrap();
+        let mk = |guid: &str, comments: Option<&str>| NewArticle {
+            guid: guid.into(),
+            url: Some(format!("https://example.com/{guid}")),
+            title: format!("Story {guid}"),
+            author: None,
+            summary: None,
+            content_html: None,
+            body_text: String::new(),
+            image_url: None,
+            published_at: Some("2026-12-01T00:00:00+00:00".into()),
+            enclosures: vec![],
+            comments_url: comments.map(String::from),
+        };
+        let id_of = |guid: &str| -> i64 {
+            conn.query_row("SELECT id FROM articles WHERE guid = ?1", params![guid], |r| r.get(0)).unwrap()
+        };
+
+        // Stored at insert time.
+        assert!(upsert_article(&conn, feed_id, &mk("a", Some("https://news.ycombinator.com/item?id=1")), false, &[]).unwrap());
+        assert_eq!(
+            get_article(&conn, id_of("a")).unwrap().comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=1")
+        );
+
+        // A row stored without one (an older build, or upstream) gets it on the
+        // next refresh, even though the article itself is not re-inserted —
+        // with URL dedup on, too.
+        assert!(upsert_article(&conn, feed_id, &mk("b", None), false, &[]).unwrap());
+        assert_eq!(get_article(&conn, id_of("b")).unwrap().comments_url, None);
+        assert!(!upsert_article(&conn, feed_id, &mk("b", Some("https://news.ycombinator.com/item?id=2")), true, &[]).unwrap());
+        assert_eq!(
+            get_article(&conn, id_of("b")).unwrap().comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=2")
+        );
+        // A later fetch without the element keeps what we have.
+        upsert_article(&conn, feed_id, &mk("b", None), false, &[]).unwrap();
+        assert!(get_article(&conn, id_of("b")).unwrap().comments_url.is_some());
+
+        // Rows with no stored link still derive an HN thread from what they
+        // do have: an hnrss guid, or the description's "Comments URL:" line.
+        conn.execute(
+            "INSERT INTO articles(feed_id, guid, url, title) VALUES (?1, 'https://news.ycombinator.com/item?id=3', 'https://example.com/c', 'C')",
+            params![feed_id],
+        ).unwrap();
+        assert_eq!(
+            get_article(&conn, id_of("https://news.ycombinator.com/item?id=3")).unwrap().comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=3")
+        );
+        conn.execute(
+            r#"INSERT INTO articles(feed_id, guid, url, title, content_html) VALUES (?1, 'd', 'https://example.com/d', 'D',
+             '<p>Comments URL: <a href="https://news.ycombinator.com/item?id=4">https://news.ycombinator.com/item?id=4</a></p>')"#,
+            params![feed_id],
+        ).unwrap();
+        assert_eq!(
+            get_article(&conn, id_of("d")).unwrap().comments_url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=4")
+        );
     }
 
     #[test]
@@ -2586,6 +2727,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         MIGRATIONS.to_latest(&mut conn).unwrap();
+        ensure_fork_columns(&conn).unwrap();
         // The production `open` / `open_reader` register custom SQL functions;
         // the in-memory test connection must too so `preview_rule`'s
         // `unicode_lower` resolves.
@@ -2611,6 +2753,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         upsert_article(&conn, feed_id, &article, false, &[]).unwrap();
         let article_id: i64 = conn
@@ -3023,6 +3166,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         upsert_article(conn, feed_id, &article, false, &[]).unwrap();
     }
@@ -3181,6 +3325,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         let plain = NewArticle {
             guid: "g-plain".into(),
@@ -3193,6 +3338,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         // Both rows land, but `upsert_article` returns `true` only for the
         // genuinely-unread one — the rule-read article is not "new".
@@ -3244,6 +3390,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
 
         // Pre-marked read by the rule → not new.
@@ -3290,6 +3437,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(
             upsert_article(&conn, feed_id, &straddle, false, &rules).unwrap(),
@@ -3308,6 +3456,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(
             !upsert_article(&conn, feed_id, &within, false, &rules).unwrap(),
@@ -3339,6 +3488,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(upsert_article(&conn, feed_id, &article, false, &[]).unwrap());
 
@@ -3365,6 +3515,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(
             !upsert_article(&conn, feed_id, &fresh, false, &rules).unwrap(),
@@ -3386,6 +3537,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         upsert_article(conn, feed_id, &a, false, &[]).unwrap();
     }
@@ -3614,6 +3766,7 @@ mod tests {
             image_url: None,
             published_at: Some(rfc3339.into()),
             enclosures: Vec::new(),
+            comments_url: None,
         };
         upsert_article(conn, feed_id, &a, false, &[]).unwrap();
         conn.execute(
@@ -3811,6 +3964,7 @@ mod tests {
             image_url: None,
             published_at: Some(old),
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(
             !upsert_article(&conn, feed_id, &refetched, false, &[]).unwrap(),
@@ -3859,6 +4013,7 @@ mod tests {
             image_url: None,
             published_at: Some(old),
             enclosures: Vec::new(),
+            comments_url: None,
         };
         assert!(
             upsert_article(&conn, feed_b, &a, false, &[]).unwrap(),
@@ -3907,6 +4062,7 @@ mod tests {
             image_url: None,
             published_at: None,
             enclosures: Vec::new(),
+            comments_url: None,
         };
         upsert_article(&conn, feed_id, &dateless, false, &[]).unwrap();
         conn.execute(

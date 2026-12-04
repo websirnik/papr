@@ -148,6 +148,9 @@ export interface ArticleDetail {
   translatedHtml: string | null;
   /** The target language code the cached translation was produced for. */
   translatedLang: string | null;
+  /** The article's discussion page (RSS `<comments>`, e.g. its Hacker News
+   *  thread), or null. Shows the reader's comments button. */
+  commentsUrl: string | null;
   enclosures: Enclosure[];
   tags: Tag[];
 }

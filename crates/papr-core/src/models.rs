@@ -152,6 +152,9 @@ pub struct ArticleDetail {
     pub translated_html: Option<String>,
     /// The target language code the cached translation was produced for.
     pub translated_lang: Option<String>,
+    /// The article's discussion page (RSS `<comments>`, e.g. its Hacker News
+    /// thread), if it has one. Drives the reader's comments button.
+    pub comments_url: Option<String>,
     pub enclosures: Vec<Enclosure>,
     /// Tags currently attached to this article.
     pub tags: Vec<Tag>,

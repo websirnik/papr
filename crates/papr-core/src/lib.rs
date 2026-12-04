@@ -10,6 +10,7 @@
 //! [`ingestion`].
 
 pub mod ai;
+pub mod comments;
 pub mod db;
 pub mod error;
 pub mod extraction;

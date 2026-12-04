@@ -13,7 +13,7 @@ export type IconName =
   | "eye" | "eye-off" | "trash" | "mute" | "pin" | "x" | "command"
   | "copy" | "list" | "grid" | "text" | "alert" | "papr"
   | "play" | "pause" | "skip-back" | "skip-fwd" | "headphones"
-  | "arrow-left";
+  | "message" | "arrow-left";
 
 interface Props {
   name: IconName;
@@ -114,6 +114,9 @@ export default function Icon({
       return <svg {...p}><path d="M12 19V5M5 12l7-7 7 7" /></svg>;
     case "arrow-left":
       return <svg {...p}><path d="M19 12H5M12 19l-7-7 7-7" /></svg>;
+    case "message":
+      // Speech bubble — an article's discussion / comments thread.
+      return <svg {...p}><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.4 9.4 0 0 1-3.9-.8L3 20.5l1.4-4.3A8 8 0 0 1 3 11.5 8.6 8.6 0 0 1 12 3a8.6 8.6 0 0 1 9 8.5z" /></svg>;
     case "eye":
       return <svg {...p}><path d="M2.5 12a10 10 0 0 1 19 0 10 10 0 0 1-19 0z" /><circle cx="12" cy="12" r="3" /></svg>;
     case "eye-off":
