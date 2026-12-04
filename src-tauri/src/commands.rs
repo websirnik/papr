@@ -9,7 +9,7 @@ use crate::favicons;
 use crate::ingestion::discovery::{self, DiscoveryResult};
 use crate::ingestion::newsletter::{self, NewsletterConfig};
 use crate::ingestion::sources::{self, Normalized};
-use crate::ingestion::{fetch, parse};
+use crate::ingestion::{fetch, github, parse};
 use crate::models::*;
 use crate::scheduler;
 use crate::opml;
@@ -171,11 +171,30 @@ pub async fn add_feed(
         source_type,
         folder_id,
     )?;
-    let dedup = db::setting_flag(&conn, "dedup_enabled", false);
-    let rules = db::active_rules(&conn).unwrap_or_default();
-    for article in &parsed.articles {
-        db::upsert_article(&conn, feed_id, article, dedup, &rules)?;
-    }
+    let site_url = parsed.site_url.clone();
+    let description = parsed.description.clone();
+    let conn = match github::releases_repo(&feed_url) {
+        // Fork: a GitHub releases feed lists bare tags too; its articles come
+        // from the API (releases only). If the API is out of reach right now,
+        // the feed starts empty and the next refresh fills it.
+        Some(repo) => {
+            drop(conn);
+            if let Err(e) =
+                github::ingest_new_feed(&state.db, &client, feed_id, &feed_url, &repo, parsed).await
+            {
+                log::warn!("github: filling the new feed {feed_id} failed: {e}");
+            }
+            state.db.lock().await
+        }
+        None => {
+            let dedup = db::setting_flag(&conn, "dedup_enabled", false);
+            let rules = db::active_rules(&conn).unwrap_or_default();
+            for article in &parsed.articles {
+                db::upsert_article(&conn, feed_id, article, dedup, &rules)?;
+            }
+            conn
+        }
+    };
     // Record that the feed was just fetched. `add_feed` fetches the document
     // here in step 1/2, so without this `last_fetched_at` would stay NULL —
     // the feed would wrongly read as "never refreshed" until the next
@@ -199,9 +218,9 @@ pub async fn add_feed(
     Ok(Feed {
         id: feed_id,
         feed_url,
-        site_url: parsed.site_url,
+        site_url,
         title,
-        description: parsed.description,
+        description,
         favicon_url: None,
         folder_id,
         source_type: source_type.as_str().to_string(),

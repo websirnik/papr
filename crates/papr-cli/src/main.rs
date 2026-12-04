@@ -11,7 +11,7 @@ mod toon;
 
 use clap::{Parser, Subcommand};
 use papr_core::db;
-use papr_core::ingestion::{fetch, parse, refresh};
+use papr_core::ingestion::{fetch, github, parse, refresh};
 use papr_core::models::ArticleQuery;
 use papr_core::sync;
 use rusqlite::Connection;
@@ -958,15 +958,28 @@ async fn cmd_subscribe(path: &Path, url: &str, folder: Option<i64>) -> Result<St
     let dedup = db::setting_flag(&conn, "dedup_enabled", false);
     let mut new_count = 0usize;
     let mut failed = 0usize;
-    for article in &parsed.articles {
-        // A single malformed item shouldn't abort the whole subscription, but
-        // its failure is counted and reported, not hidden behind a clean total.
-        match db::upsert_article(&conn, feed_id, article, dedup, &rules) {
-            Ok(true) => new_count += 1,
-            Ok(false) => {}
-            Err(_) => failed += 1,
+    let conn = if let Some(repo) = github::releases_repo(&feed_url) {
+        // A GitHub releases feed lists bare tags too: its articles come from
+        // the API (releases only), or from the next refresh if that is
+        // rate-limited right now.
+        let dbm = tokio::sync::Mutex::new(conn);
+        new_count = github::ingest_new_feed(&dbm, &client, feed_id, &feed_url, &repo, parsed)
+            .await
+            .map_err(db_err)?;
+        dbm.into_inner()
+    } else {
+        for article in &parsed.articles {
+            // A single malformed item shouldn't abort the whole subscription,
+            // but its failure is counted and reported, not hidden behind a
+            // clean total.
+            match db::upsert_article(&conn, feed_id, article, dedup, &rules) {
+                Ok(true) => new_count += 1,
+                Ok(false) => {}
+                Err(_) => failed += 1,
+            }
         }
-    }
+        conn
+    };
     let _ = db::touch_feed(&conn, feed_id);
 
     let mut d = Doc::new();

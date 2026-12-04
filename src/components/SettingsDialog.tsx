@@ -1500,14 +1500,19 @@ function NetworkGroup({ onToast }: { onToast: (m: string) => void }) {
   const [customProxy, setCustomProxy] = useState("");
   const [concurrency, setConcurrency] = useState(6);
   const [timeoutSec, setTimeoutSec] = useState(30);
+  // Fork: optional token for GitHub release feeds, sent only to
+  // api.github.com by the refresh (papr-core `ingestion::github`).
+  const [githubToken, setGithubToken] = useState("");
+  const savedGithubToken = useRef("");
 
   useEffect(() => {
     Promise.all([
       api.getSetting("net_proxy"),
       api.getSetting("net_concurrency"),
       api.getSetting("net_timeout_sec"),
+      api.getSetting("fork_github_token"),
     ])
-      .then(([p, c, t]) => {
+      .then(([p, c, t, gh]) => {
         if (p === "system" || p === "none") setProxy(p);
         else if (p) {
           setProxy("custom");
@@ -1517,9 +1522,31 @@ function NetworkGroup({ onToast }: { onToast: (m: string) => void }) {
         // stale or corrupt stored value can't show a NaN / out-of-range readout.
         if (c) setConcurrency(clampSetting(c, 6, 1, 16));
         if (t) setTimeoutSec(clampSetting(t, 30, 5, 120));
+        savedGithubToken.current = gh ?? "";
+        setGithubToken(gh ?? "");
       })
       .catch(() => {});
   }, []);
+
+  const saveGithubToken = () => {
+    // A pasted token routinely carries a trailing newline or space.
+    const trimmed = githubToken.trim();
+    if (trimmed !== githubToken) setGithubToken(trimmed);
+    if (trimmed === savedGithubToken.current) return;
+    savedGithubToken.current = trimmed;
+    api
+      .setSetting("fork_github_token", trimmed)
+      .then(() =>
+        onToast(
+          t(
+            trimmed
+              ? "settings.advanced.githubTokenSaved"
+              : "settings.advanced.githubTokenCleared",
+          ),
+        ),
+      )
+      .catch((e) => reportError(e));
+  };
 
   const saveProxy = (mode: string, custom: string) => {
     const value = mode === "custom" ? custom : mode;
@@ -1590,6 +1617,20 @@ function NetworkGroup({ onToast }: { onToast: (m: string) => void }) {
               .then(() => api.applyNetworkSettings())
               .catch(() => {})
           }
+        />
+      </Row>
+      <Row
+        label={t("settings.advanced.githubToken")}
+        desc={t("settings.advanced.githubTokenDesc")}
+      >
+        <input
+          className="s-text-input"
+          type="password"
+          {...NO_AUTOCORRECT}
+          value={githubToken}
+          placeholder="github_pat_…"
+          onChange={(e) => setGithubToken(e.target.value)}
+          onBlur={saveGithubToken}
         />
       </Row>
     </div>

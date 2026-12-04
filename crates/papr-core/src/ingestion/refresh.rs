@@ -12,9 +12,10 @@
 use crate::db;
 use crate::error::AppResult;
 use crate::ingestion::newsletter;
-use crate::ingestion::{fetch, parse};
+use crate::ingestion::{fetch, github, parse};
 use crate::models::{RefreshProgress, SourceType};
 use rusqlite::Connection;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore};
@@ -92,6 +93,8 @@ enum Outcome {
         last_modified: Option<String>,
     },
     Failed(String),
+    /// A GitHub releases feed, read through the API (see `github`).
+    Github(Box<github::Synced>),
 }
 
 async fn fetch_one(
@@ -182,6 +185,24 @@ pub async fn refresh_core(
         });
     }
 
+    // GitHub releases feeds go through the REST API (releases only, no bare
+    // tags). Their sync state and the shared rate-limit budget are read here,
+    // under the same lock as the feed list.
+    let (mut github_feeds, github_api) = {
+        let conn = db.lock().await;
+        let states: HashMap<i64, Result<(github::Repo, github::FeedState), String>> = feeds
+            .iter()
+            .filter_map(|(id, url, _, _)| {
+                let repo = github::releases_repo(url)?;
+                let state = github::load_state(&conn, *id).map_err(|e| e.to_string());
+                Some((*id, state.map(|s| (repo, s))))
+            })
+            .collect();
+        let api = Arc::new(github::Api::from_settings(&conn, client.clone()));
+        (states, api)
+    };
+    let github_count = github_feeds.len();
+
     on_event(RefreshProgress::Started { total: feeds.len() });
 
     let sem = Arc::new(Semaphore::new(concurrency));
@@ -191,9 +212,17 @@ pub async fn refresh_core(
     for (id, url, etag, last_modified) in feeds {
         let client = client.clone();
         let sem = sem.clone();
+        let github = github_feeds.remove(&id);
+        let api = github_api.clone();
         set.spawn(async move {
             let _permit = sem.acquire().await;
-            let outcome = fetch_one(&client, &url, etag, last_modified).await;
+            let outcome = match github {
+                Some(Ok((repo, state))) => Outcome::Github(Box::new(
+                    github::fetch(&api, id, &url, &repo, &state, etag, last_modified, None).await,
+                )),
+                Some(Err(e)) => Outcome::Failed(e),
+                None => fetch_one(&client, &url, etag, last_modified).await,
+            };
             (id, url, outcome)
         });
     }
@@ -248,6 +277,12 @@ pub async fn refresh_core(
                 let refined = parse::refine_source_type(SourceType::Rss, &parsed, &feed_url);
                 let _ = db::refine_feed_source_type(&conn, feed_id, refined);
             }
+            Outcome::Github(synced) => {
+                let (added, failed) =
+                    github::apply(db, feed_id, &feed_url, *synced, dedup, &rules).await;
+                new_here += added;
+                error = failed;
+            }
         }
 
         total_new += new_here;
@@ -256,6 +291,23 @@ pub async fn refresh_core(
             new_articles: new_here,
             error,
         });
+    }
+
+    if github_count > 0 {
+        let conn = db.lock().await;
+        if let Err(e) = github_api.save(&conn) {
+            log::warn!("github: saving the rate-limit state failed: {e}");
+        }
+        match github_api.blocked_until() {
+            Some(until) => log::info!(
+                "github: {} API request(s) for {github_count} release feed(s); limit reached until {until}",
+                github_api.requests()
+            ),
+            None => log::info!(
+                "github: {} API request(s) for {github_count} release feed(s)",
+                github_api.requests()
+            ),
+        }
     }
 
     // Newsletter sources: poll each configured IMAP mailbox and ingest any new

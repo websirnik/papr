@@ -20,7 +20,7 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Read a response body, aborting if it exceeds `MAX_BODY_BYTES`. Streams in
 /// chunks so an unbounded (or lying-`Content-Length`) response can't first be
 /// buffered whole.
-async fn read_capped(mut resp: reqwest::Response) -> AppResult<Vec<u8>> {
+pub(crate) async fn read_capped(mut resp: reqwest::Response) -> AppResult<Vec<u8>> {
     if resp.content_length().is_some_and(|n| n > MAX_BODY_BYTES as u64) {
         return Err(AppError::code("responseTooLarge"));
     }

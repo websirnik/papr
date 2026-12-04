@@ -416,6 +416,21 @@ fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
         ("feeds", "fork_favicon", "BLOB"),
         ("feeds", "fork_favicon_type", "TEXT"),
         ("feeds", "fork_favicon_checked_at", "INTEGER"),
+        // GitHub release feeds, read from the REST API (see
+        // `ingestion::github`): the repository as GitHub now names it
+        // (`owner/name`, follows renames) and its numeric id (part of every
+        // entry's guid), the ETag of the last release listing, a fingerprint
+        // of the atom entries the API last confirmed, when the API last
+        // answered (unix seconds), when the one-time removal of tag-only
+        // entries finished, and the listing page size for a repository whose
+        // release notes are too long for GitHub to render 30 at a time.
+        ("feeds", "fork_gh_repo", "TEXT"),
+        ("feeds", "fork_gh_repo_id", "INTEGER"),
+        ("feeds", "fork_gh_etag", "TEXT"),
+        ("feeds", "fork_gh_atom_sig", "TEXT"),
+        ("feeds", "fork_gh_synced_at", "INTEGER"),
+        ("feeds", "fork_gh_cleaned_at", "INTEGER"),
+        ("feeds", "fork_gh_page_size", "INTEGER"),
     ];
     for (table, column, kind) in columns {
         let exists: bool = conn.query_row(
@@ -427,6 +442,18 @@ fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
         }
     }
+    // The tags each GitHub release feed's API listing has confirmed as real
+    // releases. While the API is rate-limited, only atom entries for these
+    // tags are ingested, so a bare tag never shows up. Same rules as the
+    // columns above: additive, `fork_` prefixed, no `user_version` bump, and
+    // removed with its feed (upstream also opens with foreign keys on).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fork_github_release_tags (
+             feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+             tag     TEXT NOT NULL,
+             PRIMARY KEY (feed_id, tag)
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 
@@ -1206,6 +1233,7 @@ pub fn delete_newsletter_source(conn: &Connection, feed_id: i64) -> AppResult<()
 // ─────────────────────────── articles ───────────────────────────
 
 /// A parsed article ready for insertion.
+#[derive(Clone)]
 pub struct NewArticle {
     pub guid: String,
     pub url: Option<String>,
@@ -2800,6 +2828,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(icon, (None, None, None));
+        let gh: (Option<String>, Option<i64>, Option<i64>) = conn
+            .query_row("SELECT fork_gh_etag, fork_gh_synced_at, fork_gh_cleaned_at FROM feeds", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(gh, (None, None, None));
+        // Deleting a feed the way upstream does also drops its known tags.
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute("INSERT INTO fork_github_release_tags(feed_id, tag) VALUES (1, 'v1')", []).unwrap();
+        conn.execute("DELETE FROM feeds WHERE id = 1", []).unwrap();
+        let tags: i64 = conn.query_row("SELECT COUNT(*) FROM fork_github_release_tags", [], |r| r.get(0)).unwrap();
+        assert_eq!(tags, 0);
         // A future upstream migration adding its own `comments_url` lands
         // cleanly on a database this build has opened: the fork's column has a
         // name upstream will never pick, and the fork leaves upstream's alone.
