@@ -87,6 +87,20 @@ function clamp(n: number, min: number, max: number): number {
 export type OpenMode = "reader" | "extracted" | "web";
 export const OPEN_MODES: readonly OpenMode[] = ["reader", "extracted", "web"];
 
+/** Where a link clicked in an article body opens: the reader's in-app web view
+ *  (with a Back control to the article) or the system browser. */
+export type LinkTarget = "inApp" | "external";
+export const LINK_TARGETS: readonly LinkTarget[] = ["inApp", "external"];
+
+/** A page the reader is showing in its in-app web view *instead of* the
+ *  article — a body link or the article's comments thread. Distinct from the
+ *  article's own original page (the reader's "web" view mode): this is a
+ *  detour, with a Back control that returns to the article. */
+export interface Browse {
+  url: string;
+  kind: "link" | "comments";
+}
+
 /** Behavioural preferences driven by the Settings panel. */
 export interface Prefs {
   showSidebarCounts: boolean;
@@ -100,6 +114,8 @@ export interface Prefs {
   hideReadOnStartup: boolean;
   /** Sidebar "unread only" mode — hide feeds with no unread articles. */
   sidebarUnreadOnly: boolean;
+  /** Where article-body links open (Settings › Reading › Open links in). */
+  linkTarget: LinkTarget;
 }
 
 const ls = {
@@ -140,6 +156,10 @@ interface UiState {
   queryLabel: string;
   /** Currently open article, or null. */
   selectedArticleId: number | null;
+  /** The page the reader's in-app web view is showing in place of the open
+   *  article (a body link or its comments), or null. Cleared whenever the
+   *  selection changes, so every article opens on its own content. */
+  browse: Browse | null;
   /** Hide already-read articles in the list. */
   unreadOnly: boolean;
   /** Sort the list oldest-first instead of newest-first. */
@@ -187,6 +207,8 @@ interface UiState {
 
   select: (query: ArticleQuery, label: string) => void;
   openArticle: (id: number | null) => void;
+  openBrowse: (browse: Browse) => void;
+  closeBrowse: () => void;
   toggleUnreadOnly: () => void;
   toggleSort: () => void;
   setListAnchor: (offset: number) => void;
@@ -218,6 +240,7 @@ const PREF_KEYS: (keyof Prefs)[] = [
   "startupView",
   "hideReadOnStartup",
   "sidebarUnreadOnly",
+  "linkTarget",
 ];
 
 /** Mirror the active palette + mode into the backend settings table so the Rust
@@ -281,6 +304,7 @@ function loadPrefs(): Prefs {
     ),
     hideReadOnStartup: ls.bool("pref.hideReadOnStartup", false),
     sidebarUnreadOnly: ls.bool("pref.sidebarUnreadOnly", false),
+    linkTarget: ls.oneOf<LinkTarget>("pref.linkTarget", LINK_TARGETS, "inApp"),
   };
 }
 
@@ -288,6 +312,7 @@ export const useUi = create<UiState>((set, get) => ({
   query: { kind: "all" },
   queryLabel: i18n.t("smart.all"),
   selectedArticleId: null,
+  browse: null,
   unreadOnly: false,
   sortOldest: false,
   listAnchor: 0,
@@ -329,9 +354,11 @@ export const useUi = create<UiState>((set, get) => ({
     // can restore it next launch.
     ls.set("lastView", JSON.stringify({ query, label }));
     // Reset the paging anchor: a new selection always opens at the newest page.
-    set({ query, queryLabel: label, selectedArticleId: null, listAnchor: 0 });
+    set({ query, queryLabel: label, selectedArticleId: null, browse: null, listAnchor: 0 });
   },
-  openArticle: (id) => set({ selectedArticleId: id }),
+  openArticle: (id) => set({ selectedArticleId: id, browse: null }),
+  openBrowse: (browse) => set({ browse }),
+  closeBrowse: () => set({ browse: null }),
   // Toggling a filter/sort rebuilds the list, so re-anchor to the newest page.
   toggleUnreadOnly: () => set((s) => ({ unreadOnly: !s.unreadOnly, listAnchor: 0 })),
   toggleSort: () => set((s) => ({ sortOldest: !s.sortOldest, listAnchor: 0 })),

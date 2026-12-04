@@ -960,6 +960,21 @@ button { font-family: inherit; }
   flex: 1;
   overflow-y: auto;
 }
+/* The reading area below the toolbar. The in-app web view sits *over* the
+   article (absolutely positioned) rather than replacing it, so the article
+   keeps its scroll position for "Back to article". */
+.reader-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.reader-scroll.under-web { visibility: hidden; }
+.reader-stage > .reader-webview {
+  position: absolute;
+  inset: 0;
+}
 
 /* In-app original-page view (issue #49): a thin address bar over a host div.
    A native child webview (page_view.rs) is positioned over `.reader-webview-host`
@@ -989,6 +1004,27 @@ button { font-family: inherit; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* "← Article" — the way back from a body link or comments thread. Quiet,
+   like the rest of the bar; the ink colour (not the accent) keeps the single
+   accent for "Open in browser"'s outward action. */
+.reader-webview-back {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: -8px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.reader-webview-back:hover { background: var(--hover); color: var(--ink); }
+.reader-webview-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .reader-webview-open {
   flex-shrink: 0;
   color: var(--accent);

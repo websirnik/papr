@@ -12,6 +12,7 @@ import { renderMarkdown } from "../lib/markdown";
 import { imageDataUrl } from "../lib/imageBytes";
 import { fullDate } from "../lib/feedMeta";
 import { isMac } from "../lib/platform";
+import { isWebUrl, routeLink } from "../lib/linkRouting";
 import { reportError, toast } from "../toast";
 import { tagColor } from "../lib/tagColors";
 import type { ArticleDetail } from "../types";
@@ -109,68 +110,55 @@ function estimateReadMinutes(text: string): number {
   return Math.max(2, Math.round(minutes));
 }
 
-/** Decode a URL fragment, tolerating a malformed `%` escape. A real-world
- *  anchor can carry a literal percent (`#100%-growth`, `#section-50%`), which
- *  is not a valid escape sequence — `decodeURIComponent` throws `URIError` on
- *  it. The bare value still works as an `id` lookup, so fall back to it rather
- *  than letting the throw escape the click handler and kill the link. */
-function decodeFragment(frag: string): string {
-  try {
-    return decodeURIComponent(frag);
-  } catch {
-    return frag;
-  }
-}
-
-/** Pull the in-page fragment out of a link click, or null if it isn't one.
- *
- *  Two shapes count as in-page: a bare `#frag` href, and — because the body
- *  HTML is sanitized with the article's URL as the rewrite base — an absolute
- *  `https://site/article#frag` that resolves to the very article being read.
- *  `sourceUrl` is the article's own URL, used to recognise that second case.
- */
-function inPageFragment(raw: string, sourceUrl: string | null): string | null {
-  if (raw[0] === "#") return decodeFragment(raw.slice(1));
-  if (!sourceUrl) return null;
-  try {
-    const u = new URL(raw);
-    const b = new URL(sourceUrl);
-    if (u.hash && u.origin === b.origin && u.pathname === b.pathname) {
-      return decodeFragment(u.hash.slice(1));
-    }
-  } catch {
-    /* not a parseable absolute URL — treat as external */
-  }
-  return null;
-}
-
 /** Build a click handler for links inside injected HTML (article body, AI
  *  summary). In-page anchor links (footnotes, tables of contents) scroll to
- *  their target within the reader; everything else opens in the external
- *  browser — a bare <a> click would otherwise navigate the Tauri webview away
- *  from the app entirely (or, for a fragment link, to a bogus `app://…#frag`). */
-function makeLinkClickHandler(sourceUrl: string | null) {
+ *  their target within the reader. Web links go to `onInApp` — the reader's
+ *  in-app web view — unless it's null (setting "Open links in: External
+ *  browser", or the AI drawer) or the click asked for elsewhere (middle- or
+ *  ⌘/Ctrl-click). Everything else (`mailto:`, …) opens in the system handler.
+ *  A bare <a> click would otherwise navigate the Tauri webview away from the
+ *  app entirely (or, for a fragment link, to a bogus `app://…#frag`). Wire it
+ *  to both `onClick` and `onAuxClick` so a middle click is caught too. */
+function makeLinkClickHandler(
+  sourceUrl: string | null,
+  onInApp: ((url: string) => void) | null,
+) {
   return (e: React.MouseEvent) => {
+    // Primary and middle buttons follow links; anything else isn't a follow.
+    if (e.button !== 0 && e.button !== 1) return;
     const link = (e.target as HTMLElement).closest("a");
     if (!link) return;
-    const raw = link.getAttribute("href");
-    if (!raw) return;
+    const raw = link.getAttribute("href") ?? "";
+    const route = routeLink(
+      {
+        href: raw,
+        resolved: typeof link.href === "string" ? link.href : raw,
+        button: e.button,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+      },
+      sourceUrl,
+      onInApp ? "inApp" : "external",
+    );
+    if (!route) return;
     e.preventDefault();
 
-    const hash = inPageFragment(raw, sourceUrl);
-    if (hash != null) {
-      if (hash === "") return; // bare `#` — no element to reach
+    if (route.kind === "anchor") {
+      if (route.hash === "") return; // bare `#` — no element to reach
       const root = link.closest(".article-body, .ai-prose");
       // getElementById can't be scoped to the body, so match by id or the
       // legacy `<a name>` form within the rendered content.
       const target = root?.querySelector(
-        `[id="${CSS.escape(hash)}"], a[name="${CSS.escape(hash)}"]`,
+        `[id="${CSS.escape(route.hash)}"], a[name="${CSS.escape(route.hash)}"]`,
       );
       target?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-
-    openUrl(link.href).catch(() => {});
+    if (route.kind === "inApp" && onInApp) {
+      onInApp(route.url);
+      return;
+    }
+    openUrl(route.url).catch(() => {});
   };
 }
 
@@ -187,6 +175,13 @@ export default function Reader({ onToast }: Props) {
   const markReadOnScroll = useUi((s) => s.prefs.markReadOnScroll);
   const showReadingTime = useUi((s) => s.prefs.showReadingTime);
   const defaultOpenMode = useUi((s) => s.prefs.defaultOpenMode);
+  const linkTarget = useUi((s) => s.prefs.linkTarget);
+  // A body link or the comments thread shown in the in-app web view in place
+  // of the article (see `Browse`). Lives in the store so the global `C` /
+  // Escape shortcuts can drive it; cleared whenever the selection changes.
+  const browse = useUi((s) => s.browse);
+  const openBrowse = useUi((s) => s.openBrowse);
+  const closeBrowse = useUi((s) => s.closeBrowse);
 
   const [scrolled, setScrolled] = useState(false);
   // Which body to show when an extraction exists follows the default open
@@ -196,10 +191,12 @@ export default function Reader({ onToast }: Props) {
     defaultOpenMode === "extracted",
   );
   const [showTranslation, setShowTranslation] = useState(false);
-  // Reading vs. the article's original web page, shown in an in-app iframe.
-  // Sites that set X-Frame-Options / CSP frame-ancestors refuse to load this
-  // way — the in-frame hint points those back to "open in browser".
-  const [viewMode, setViewMode] = useState<"reader" | "web">("reader");
+  // Reading vs. the article's original web page, shown in the native in-app
+  // web view (page_view.rs — framing headers don't apply to it). Stored as
+  // the id of the article whose page is showing, so switching articles drops
+  // back to the reader in the very same render — no stale frame in which the
+  // previous article's "web" state points the view at the new article's page.
+  const [webFor, setWebFor] = useState<number | null>(null);
   const [tagPick, setTagPick] = useState<{ x: number; y: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -241,6 +238,7 @@ export default function Reader({ onToast }: Props) {
     enabled: id != null,
   });
   const a: ArticleDetail | undefined = article.data;
+  const viewMode: "reader" | "web" = a && webFor === a.id ? "web" : "reader";
 
   // Feed list, so the article's source feed can be checked for its per-feed
   // auto-translate flag. Shared cache key with the sidebar — no extra fetch.
@@ -269,7 +267,6 @@ export default function Reader({ onToast }: Props) {
   useEffect(() => {
     setShowExtracted(useUi.getState().prefs.defaultOpenMode === "extracted");
     setShowTranslation(false);
-    setViewMode("reader");
     setScrolled(false);
     setTagPick(null);
     setHeroBroken(false);
@@ -287,15 +284,18 @@ export default function Reader({ onToast }: Props) {
     if (!a || openMode === undefined || openModeAppliedRef.current === a.id)
       return;
     openModeAppliedRef.current = a.id;
-    if (openMode === "web" && a.url) setViewMode("web");
+    if (openMode === "web" && a.url) setWebFor(a.id);
     else setShowExtracted(openMode === "extracted");
   }, [a, openMode]);
 
-  // Drive the native original-page child webview (page_view.rs) while in web
-  // mode. It floats above the DOM, so we measure the host rect and keep the
-  // webview aligned to it across window/sidebar resizes. (Switching articles
-  // resets viewMode to "reader" above, so a.url is stable within a session.)
+  // Drive the native child webview (page_view.rs) while a page is showing:
+  // the article's original page ("web" mode), or a detour to a body link or
+  // the comments thread (`browse`, which wins while set). It floats above the
+  // DOM, so we measure the host rect and keep the webview aligned to it across
+  // window/sidebar resizes.
   const articleUrl = a?.url ?? null;
+  const webUrl = browse?.url ?? (viewMode === "web" ? articleUrl : null);
+  const webOpen = webUrl != null;
   // Anything that floats over the reading area must suspend the page view: the
   // child webview floats above the whole DOM, so it would otherwise occlude a
   // covering modal (subscribe / settings / explore — issue #54), a context
@@ -307,27 +307,41 @@ export default function Reader({ onToast }: Props) {
   const modalOpen = useUi((s) => s.modalOpen);
   const menuOpen = useUi((s) => s.menuOpen);
   const overlayOpen = modalOpen || menuOpen || aiOpen || tagPick != null;
-  // Read the latest value inside the lifecycle effect without making it a
-  // dependency — overlays toggle visibility (below), never the webview's life.
+  // Read the latest values inside the lifecycle effect without making them
+  // dependencies — overlays toggle visibility (below), never the webview's
+  // life, and a URL change navigates the open view rather than rebuilding it.
   const overlayOpenRef = useRef(overlayOpen);
   overlayOpenRef.current = overlayOpen;
+  const webUrlRef = useRef(webUrl);
+  webUrlRef.current = webUrl;
+  // The URL last handed to the native view, when, and whether it exists yet.
+  const shownUrlRef = useRef<string | null>(null);
+  const shownAtRef = useRef(0);
+  const pageReadyRef = useRef(false);
+  // What the address bar shows: the requested URL, then wherever the page
+  // actually went (redirects, links followed inside it) — see the poll below.
+  const [pageUrl, setPageUrl] = useState<string | null>(null);
 
-  // Webview lifecycle: create on entering web mode (or when the article's URL
-  // changes), destroy on leaving. Bounds track the host across resizes even
-  // while hidden, so re-showing never lands the page at a stale rect.
+  const hostBounds = () => {
+    const r = pageHostRef.current?.getBoundingClientRect();
+    return r
+      ? { x: r.left, y: r.top, width: r.width, height: r.height }
+      : { x: 0, y: 0, width: 0, height: 0 };
+  };
+
+  // Webview lifecycle: create on showing a page, destroy on returning to the
+  // article. Bounds track the host across resizes even while hidden, so
+  // re-showing never lands the page at a stale rect.
   useEffect(() => {
     const host = pageHostRef.current;
-    if (viewMode !== "web" || !articleUrl || !host) return;
+    const url = webUrlRef.current;
+    if (!webOpen || !url || !host) return;
 
-    const bounds = () => {
-      const r = host.getBoundingClientRect();
-      return { x: r.left, y: r.top, width: r.width, height: r.height };
-    };
-    let open = false;
     let cancelled = false;
-    api.openPageView(articleUrl, bounds()).then(
+    shownUrlRef.current = url;
+    shownAtRef.current = Date.now();
+    api.openPageView(url, hostBounds()).then(
       () => {
-        open = true;
         // If teardown ran while this open was still in flight, the cleanup's
         // closePageView fired against a not-yet-created webview (a no-op) and
         // would leave this one orphaned above the DOM — close it now.
@@ -335,15 +349,26 @@ export default function Reader({ onToast }: Props) {
           api.closePageView().catch(() => {});
           return;
         }
+        pageReadyRef.current = true;
         // Created visible by default; if an overlay is already up (e.g. the AI
         // drawer was open when web mode was toggled on), hide it at once.
         if (overlayOpenRef.current) api.setPageViewVisible(false).catch(() => {});
+        // The target moved on while the view was being built (e.g. comments
+        // opened from the original page) — catch up.
+        const latest = webUrlRef.current;
+        if (latest && latest !== shownUrlRef.current) {
+          shownUrlRef.current = latest;
+          shownAtRef.current = Date.now();
+          api.openPageView(latest, hostBounds()).catch(() => {});
+        }
       },
       () => {},
     );
 
     const sync = () => {
-      if (open && !cancelled) api.setPageViewBounds(bounds()).catch(() => {});
+      if (pageReadyRef.current && !cancelled) {
+        api.setPageViewBounds(hostBounds()).catch(() => {});
+      }
     };
     const ro = new ResizeObserver(sync);
     ro.observe(host);
@@ -351,18 +376,60 @@ export default function Reader({ onToast }: Props) {
 
     return () => {
       cancelled = true;
+      pageReadyRef.current = false;
+      shownUrlRef.current = null;
       ro.disconnect();
       window.removeEventListener("resize", sync);
       api.closePageView().catch(() => {});
     };
-  }, [viewMode, articleUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webOpen]);
+
+  // Switching what's shown while the view is up (original page ⇄ comments)
+  // navigates the existing webview — `open_page_view` reuses it — instead of
+  // a teardown/rebuild flash.
+  useEffect(() => {
+    setPageUrl(webUrl);
+    if (!webUrl || !pageReadyRef.current || shownUrlRef.current === webUrl) return;
+    shownUrlRef.current = webUrl;
+    shownAtRef.current = Date.now();
+    api.openPageView(webUrl, hostBounds()).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webUrl]);
+
+  // Keep the address bar on the page actually showing. A poll, not a load
+  // event: single-page apps route with the History API and fire none. The
+  // grace period after we navigate keeps a read racing that navigation from
+  // flashing the previous address back.
+  useEffect(() => {
+    if (!webOpen) return;
+    const timer = window.setInterval(() => {
+      if (!pageReadyRef.current || Date.now() - shownAtRef.current < 1500) return;
+      api
+        .pageViewUrl()
+        .then((u) => {
+          if (u && isWebUrl(u)) setPageUrl(u);
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [webOpen]);
+
+  // "Open in browser" from the web view: the page as it is this instant.
+  const openShownPageExternally = (fallback: string) => {
+    api
+      .pageViewUrl()
+      .then((u) => (u && isWebUrl(u) ? u : fallback), () => fallback)
+      .then((u) => openUrl(u))
+      .catch(() => {});
+  };
 
   // Visibility: toggle the webview as overlays come and go, without reloading.
   // No-op (backend-side) when no webview is open.
   useEffect(() => {
-    if (viewMode !== "web" || !articleUrl) return;
+    if (!webOpen) return;
     api.setPageViewVisible(!overlayOpen).catch(() => {});
-  }, [overlayOpen, viewMode, articleUrl]);
+  }, [overlayOpen, webOpen]);
 
   // Recover article-body images the webview fails to load, then hide the
   // stragglers. The webview sends no Referer (see sanitize.rs) — right for
@@ -647,12 +714,16 @@ export default function Reader({ onToast }: Props) {
   const markReadIfAtFoot = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !markReadOnScroll || !a || a.isRead) return;
+    // The body stays mounted (hidden) under the in-app web view to keep its
+    // scroll position — but a page the user is looking at instead of the
+    // article is no reason to mark it read.
+    if (webOpen) return;
     if (scrollMarkedRef.current === a.id) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
       scrollMarkedRef.current = a.id;
       actions.setRead(a.id, true);
     }
-  }, [markReadOnScroll, a, actions]);
+  }, [markReadOnScroll, a, actions, webOpen]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -708,7 +779,10 @@ export default function Reader({ onToast }: Props) {
   // Article-body clicks: an image opens the full-screen viewer (issue #87), with
   // the article's other images available for ← / → navigation; anything else
   // falls through to the link handler (in-page anchors, external links).
-  const linkClick = makeLinkClickHandler(a?.url ?? null);
+  const linkClick = makeLinkClickHandler(
+    a?.url ?? null,
+    linkTarget === "inApp" ? (url) => openBrowse({ url, kind: "link" }) : null,
+  );
   const handleBodyClick = (e: React.MouseEvent) => {
     const img = (e.target as HTMLElement).closest("img") as HTMLImageElement | null;
     const root = bodyRef.current;
@@ -819,6 +893,9 @@ export default function Reader({ onToast }: Props) {
 
   const ytId = a.sourceType === "youtube" ? youtubeId(a.url) : null;
 
+  const originalShown = viewMode === "web" && !browse;
+  const shownPage = pageUrl ?? webUrl ?? "";
+
   return (
     <div className="reader" role="main">
       <div
@@ -907,11 +984,20 @@ export default function Reader({ onToast }: Props) {
         <div className="tb-btn spacer" />
         {a.url && (
           <button
-            className={`tb-btn ${viewMode === "web" ? "on" : ""}`}
+            className={`tb-btn ${originalShown ? "on" : ""}`}
             title={t("reader.tbWebView")}
             aria-label={t("reader.tbWebView")}
-            aria-pressed={viewMode === "web"}
-            onClick={() => setViewMode((v) => (v === "web" ? "reader" : "web"))}
+            aria-pressed={originalShown}
+            onClick={() => {
+              // From a link/comments detour, go to the original page rather
+              // than toggling it off underneath.
+              if (browse) {
+                closeBrowse();
+                setWebFor(a.id);
+              } else {
+                setWebFor((v) => (v === a.id ? null : a.id));
+              }
+            }}
           >
             <Icon name="eye" size={16} />
           </button>
@@ -928,27 +1014,15 @@ export default function Reader({ onToast }: Props) {
         )}
       </div>
 
-      {viewMode === "web" && a.url ? (
-        <div className="reader-webview">
-          <div className="reader-webview-bar">
-            <span className="reader-webview-url">{a.url}</span>
-            <button
-              className="reader-webview-open"
-              onClick={() => openUrl(a.url!).catch(() => {})}
-            >
-              {t("reader.tbOpenInBrowser")}
-            </button>
-          </div>
-          {/* The native child webview (page_view.rs) floats over this host —
-              it's not in the DOM, so this div only reserves the space. The
-              effect below measures it and positions the webview to match. */}
-          <div className="reader-webview-host" ref={pageHostRef} />
-        </div>
-      ) : (
+      {/* The article body stays mounted under the in-app web view (hidden, not
+          unmounted) so "Back to article" lands exactly where the reader left
+          off — scroll position, recovered images and highlights intact. */}
+      <div className="reader-stage">
       <div
-        className="reader-scroll"
+        className={`reader-scroll ${webOpen ? "under-web" : ""}`}
         ref={scrollRef}
         onScroll={onScroll}
+        inert={webOpen}
         onContextMenu={(e) => {
           e.preventDefault();
           // Capture what the click landed on so the menu can add image- and
@@ -1172,13 +1246,45 @@ export default function Reader({ onToast }: Props) {
             className="article-body"
             ref={bodyRef}
             onClick={handleBodyClick}
+            onAuxClick={linkClick}
             dangerouslySetInnerHTML={{
               __html: displayBody || `<p><em>${t("reader.noContent")}</em></p>`,
             }}
           />
         </article>
       </div>
+      {webOpen && (
+        <div className="reader-webview">
+          <div className="reader-webview-bar">
+            {browse && (
+              <button
+                type="button"
+                className="reader-webview-back"
+                onClick={closeBrowse}
+                title={t("reader.backToArticleHint")}
+              >
+                <Icon name="arrow-left" size={13} />
+                {t("reader.backToArticle")}
+              </button>
+            )}
+            <span className="reader-webview-url" title={shownPage}>
+              {shownPage}
+            </span>
+            <button
+              type="button"
+              className="reader-webview-open"
+              onClick={() => openShownPageExternally(shownPage)}
+            >
+              {t("reader.openPageInBrowser")}
+            </button>
+          </div>
+          {/* The native child webview (page_view.rs) floats over this host —
+              it's not in the DOM, so this div only reserves the space. The
+              effect above measures it and positions the webview to match. */}
+          <div className="reader-webview-host" ref={pageHostRef} />
+        </div>
       )}
+      </div>
 
       {lightbox && (
         <Lightbox
@@ -1431,7 +1537,8 @@ function AIDrawer({
           <>
             <div
               className="ai-prose"
-              onClick={makeLinkClickHandler(article.url)}
+              onClick={makeLinkClickHandler(article.url, null)}
+              onAuxClick={makeLinkClickHandler(article.url, null)}
               dangerouslySetInnerHTML={{ __html: html }}
             />
             <div

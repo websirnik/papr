@@ -196,6 +196,9 @@
     "tbFocusMode": "Focus mode (F)",
     "tbOpenInBrowser": "Open in browser (⌘O)",
     "tbWebView": "Open original page here",
+    "backToArticle": "Back to article",
+    "backToArticleHint": "Return to the article (Esc)",
+    "openPageInBrowser": "Open in browser",
     "episodePlay": "Play episode",
     "episodePlaying": "Now playing",
     "readMinutes": "{{count}} min read",
@@ -320,7 +323,11 @@
       "readingTimeDesc": "Show estimated reading time in the article info bar",
       "openModeTitle": "Open mode",
       "defaultOpenMode": "Open articles as",
-      "defaultOpenModeDesc": "How articles open by default — individual feeds can override this in Subscriptions"
+      "defaultOpenModeDesc": "How articles open by default — individual feeds can override this in Subscriptions",
+      "linkTarget": "Open links in",
+      "linkTargetDesc": "Where links inside an article open. {{mod}}-click or middle-click always uses the external browser",
+      "linkTargetInApp": "In-app browser",
+      "linkTargetExternal": "External browser"
     },
     "subscriptions": {
       "searchPlaceholder": "Search feeds…",

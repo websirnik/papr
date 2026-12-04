@@ -321,6 +321,7 @@ pub fn run() {
             page_view::open_page_view,
             page_view::set_page_view_bounds,
             page_view::set_page_view_visible,
+            page_view::page_view_url,
             page_view::close_page_view,
         ])
         .run(tauri::generate_context!())

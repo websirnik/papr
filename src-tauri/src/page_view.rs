@@ -16,6 +16,10 @@
 //! injects its IPC bridge, the ACL denies every command — remote pages cannot
 //! reach the backend.
 //!
+//! The same view also hosts links opened from an article body and an
+//! article's comments page; the frontend decides what to show and keeps its
+//! address bar in sync through [`page_view_url`].
+//!
 //! Built on Tauri's `unstable` child-webview API; see `Cargo.toml`.
 
 use tauri::{
@@ -96,6 +100,21 @@ pub async fn set_page_view_visible(app: AppHandle, visible: bool) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The URL the page view is showing right now, or `None` when it isn't open.
+///
+/// Read live from the webview rather than remembered from `open_page_view`,
+/// so it follows wherever the user went *inside* the page — a link on a
+/// comments thread, a redirect, or a single-page app's History API route,
+/// which fires no load event at all. The address bar polls this, and "Open in
+/// browser" reads it, so both act on the page actually showing.
+#[tauri::command]
+pub async fn page_view_url(app: AppHandle) -> Result<Option<String>, String> {
+    match app.get_webview(LABEL) {
+        Some(view) => view.url().map(|u| Some(u.to_string())).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
 }
 
 /// Tear down the page view (left web mode, switched away, reader unmounted).

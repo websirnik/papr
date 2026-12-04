@@ -196,6 +196,9 @@
     "tbFocusMode": "焦点阅读 (F)",
     "tbOpenInBrowser": "在浏览器中打开 (⌘O)",
     "tbWebView": "在此打开原网页",
+    "backToArticle": "返回文章",
+    "backToArticleHint": "返回文章 (Esc)",
+    "openPageInBrowser": "在浏览器中打开",
     "episodePlay": "播放音频",
     "episodePlaying": "正在播放",
     "readMinutes": "{{count}} 分钟阅读",
@@ -320,7 +323,11 @@
       "readingTimeDesc": "在文章信息栏显示估算阅读时长",
       "openModeTitle": "打开方式",
       "defaultOpenMode": "默认打开方式",
-      "defaultOpenModeDesc": "文章默认的打开方式，可在订阅源列表中按源覆盖"
+      "defaultOpenModeDesc": "文章默认的打开方式，可在订阅源列表中按源覆盖",
+      "linkTarget": "链接打开方式",
+      "linkTargetDesc": "文章内链接的打开位置。{{mod}}+点击或中键点击始终使用外部浏览器",
+      "linkTargetInApp": "应用内浏览器",
+      "linkTargetExternal": "外部浏览器"
     },
     "subscriptions": {
       "searchPlaceholder": "在订阅源中查找…",

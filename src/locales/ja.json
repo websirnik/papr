@@ -196,6 +196,9 @@
     "tbFocusMode": "集中モード (F)",
     "tbOpenInBrowser": "ブラウザで開く (⌘O)",
     "tbWebView": "元のページをここで開く",
+    "backToArticle": "記事に戻る",
+    "backToArticleHint": "記事に戻る (Esc)",
+    "openPageInBrowser": "ブラウザで開く",
     "episodePlay": "エピソードを再生",
     "episodePlaying": "再生中",
     "readMinutes": "{{count}} 分で読了",
@@ -320,7 +323,11 @@
       "readingTimeDesc": "記事情報バーに推定読了時間を表示します",
       "openModeTitle": "表示方法",
       "defaultOpenMode": "記事のデフォルト表示",
-      "defaultOpenModeDesc": "記事を開くときのデフォルトの表示方法。フィードごとに上書きできます"
+      "defaultOpenModeDesc": "記事を開くときのデフォルトの表示方法。フィードごとに上書きできます",
+      "linkTarget": "リンクを開く場所",
+      "linkTargetDesc": "記事内のリンクを開く場所。{{mod}}+クリックや中クリックは常に外部ブラウザで開きます",
+      "linkTargetInApp": "アプリ内ブラウザ",
+      "linkTargetExternal": "外部ブラウザ"
     },
     "subscriptions": {
       "searchPlaceholder": "フィードを検索…",

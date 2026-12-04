@@ -374,6 +374,9 @@ export const setPageViewBounds = (b: PageViewBounds) =>
 export const setPageViewVisible = (visible: boolean) =>
   invoke<void>("set_page_view_visible", { visible });
 export const closePageView = () => invoke<void>("close_page_view");
+/** The URL the page view is showing now (it follows in-page navigation), or
+ *  null when no page view is open. */
+export const pageViewUrl = () => invoke<string | null>("page_view_url");
 
 export const configureAiProvider = (provider: string, model?: string, baseUrl?: string) =>
   invoke<[string, string]>("configure_ai_provider", { provider, model, baseUrl });

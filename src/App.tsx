@@ -500,6 +500,12 @@ export default function App() {
           }
           break;
         case "escape":
+          // Leaving a link / comments page in the reader comes first; a second
+          // Escape then exits focus mode and closes the AI drawer as before.
+          if (st.browse) {
+            st.closeBrowse();
+            break;
+          }
           st.setFocusMode(false);
           st.setAiOpen(false);
           break;

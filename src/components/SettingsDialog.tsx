@@ -761,6 +761,19 @@ function ReadingSection() {
             onChange={(v) => setPref({ defaultOpenMode: v as OpenMode })}
           />
         </Row>
+        <Row
+          label={t("settings.reading.linkTarget")}
+          desc={t("settings.reading.linkTargetDesc", { mod: modKey })}
+        >
+          <Segmented
+            value={prefs.linkTarget}
+            options={[
+              { value: "inApp", label: t("settings.reading.linkTargetInApp") },
+              { value: "external", label: t("settings.reading.linkTargetExternal") },
+            ]}
+            onChange={(v) => setPref({ linkTarget: v })}
+          />
+        </Row>
       </div>
     </>
   );
