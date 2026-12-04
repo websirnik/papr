@@ -360,15 +360,22 @@ pub fn open(path: &Path) -> AppResult<Connection> {
 /// Hacker News fallback still recovers HN links for those rows). Keeping the
 /// version slots untouched also means a later upstream v22 still lands cleanly
 /// on top. Idempotent: a no-op once the column exists.
+///
+/// Column names carry a `fork_` prefix so no upstream migration can ever
+/// collide with them: had this been plain `comments_url`, an upstream release
+/// adding a column of that name would hit "duplicate column" on a database
+/// this build had opened, and fail to start. For the same reason this never
+/// touches a column it doesn't own — an unprefixed `comments_url`, if one ever
+/// appears, is upstream's.
 fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
-    let has_comments_url: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('articles') WHERE name = 'comments_url')",
+    let has_comments: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('articles') WHERE name = 'fork_comments_url')",
         [],
         |r| r.get(0),
     )?;
-    if !has_comments_url {
-        // The RSS `<comments>` discussion page (Hacker News thread, …).
-        conn.execute_batch("ALTER TABLE articles ADD COLUMN comments_url TEXT;")?;
+    if !has_comments {
+        // The article's discussion page (RSS `<comments>`, Hacker News thread, …).
+        conn.execute_batch("ALTER TABLE articles ADD COLUMN fork_comments_url TEXT;")?;
     }
     Ok(())
 }
@@ -1116,8 +1123,8 @@ pub fn upsert_article(
     // the dedup / conflict paths bail. Only writes when the value differs.
     if let Some(comments_url) = a.comments_url.as_deref() {
         conn.execute(
-            "UPDATE articles SET comments_url = ?3
-             WHERE feed_id = ?1 AND guid = ?2 AND comments_url IS NOT ?3",
+            "UPDATE articles SET fork_comments_url = ?3
+             WHERE feed_id = ?1 AND guid = ?2 AND fork_comments_url IS NOT ?3",
             params![feed_id, a.guid, comments_url],
         )?;
     }
@@ -1167,7 +1174,7 @@ pub fn upsert_article(
     let n = tx.execute(
         "INSERT INTO articles
             (feed_id, guid, url, title, author, summary, content_html, body_text,
-             image_url, published_at, is_read, is_starred, comments_url)
+             image_url, published_at, is_read, is_starred, fork_comments_url)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(feed_id, guid) DO NOTHING",
         params![
@@ -1468,7 +1475,7 @@ pub fn get_article(conn: &Connection, id: i64) -> AppResult<ArticleDetail> {
         "SELECT a.id, a.feed_id, f.title, f.source_type, a.title, a.author, a.url,
                 a.content_html, a.extracted_html, a.image_url, a.published_at,
                 a.is_read, a.is_starred, a.read_later, a.ai_summary,
-                a.translated_html, a.translated_lang, a.guid, a.comments_url
+                a.translated_html, a.translated_lang, a.guid, a.fork_comments_url
          FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ?1",
         params![id],
         |r| {
@@ -2599,7 +2606,7 @@ mod tests {
                 assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 21);
                 // The fork's comments column is added without touching
                 // user_version, so upstream 0.16.1 still opens the file.
-                assert!(conn.prepare("SELECT comments_url FROM articles").is_ok());
+                assert!(conn.prepare("SELECT fork_comments_url FROM articles").is_ok());
                 if version > 0 {
                     let values: (String,i64,i64) = conn.query_row("SELECT title,custom_favicon,position FROM feeds WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
                     assert_eq!(values, ("Preserved".into(), i64::from(version>=20), if version>=21 {42} else {0}));
@@ -2628,9 +2635,14 @@ mod tests {
         assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 21);
         conn.execute("INSERT INTO feeds(id,feed_url,title) VALUES(1,'https://e.com/rss','E')", []).unwrap();
         conn.execute("INSERT INTO articles(feed_id,guid,title) VALUES(1,'g','T')", []).unwrap();
-        let v: Option<String> = conn.query_row("SELECT comments_url FROM articles", [], |r| r.get(0)).unwrap();
+        let v: Option<String> = conn.query_row("SELECT fork_comments_url FROM articles", [], |r| r.get(0)).unwrap();
         assert_eq!(v, None);
+        // A future upstream migration adding its own `comments_url` lands
+        // cleanly on a database this build has opened: the fork's column has a
+        // name upstream will never pick, and the fork leaves upstream's alone.
+        conn.execute_batch("ALTER TABLE articles ADD COLUMN comments_url TEXT;").unwrap();
         drop(conn);
+        drop(open(&path).unwrap());
         std::fs::remove_file(path).unwrap();
     }
 
