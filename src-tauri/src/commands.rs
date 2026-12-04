@@ -5,6 +5,7 @@ use crate::ai::{self, AiConfig, AiEvent};
 use crate::db::{self};
 use crate::error::{AppError, AppResult};
 use crate::extraction;
+use crate::favicons;
 use crate::ingestion::discovery::{self, DiscoveryResult};
 use crate::ingestion::newsletter::{self, NewsletterConfig};
 use crate::ingestion::sources::{self, Normalized};
@@ -64,7 +65,10 @@ pub async fn delete_folder(state: State<'_, AppState>, id: i64) -> AppResult<()>
 #[tauri::command]
 pub async fn list_feeds(state: State<'_, AppState>) -> AppResult<Vec<Feed>> {
     let conn = state.read().await;
-    db::list_feeds(&conn)
+    let mut feeds = db::list_feeds(&conn)?;
+    // Fork: icons come from the database (`papr-icon`), never a remote URL.
+    favicons::localize(&mut feeds, &db::feed_icon_versions(&conn)?);
+    Ok(feeds)
 }
 
 /// Subscribe to a feed. Accepts either a feed URL or a website URL (in which
@@ -75,6 +79,7 @@ pub async fn list_feeds(state: State<'_, AppState>) -> AppResult<Vec<Feed>> {
 #[tauri::command]
 pub async fn add_feed(
     state: State<'_, AppState>,
+    worker: State<'_, favicons::FaviconWorker>,
     url: String,
     folder_id: Option<i64>,
 ) -> AppResult<Feed> {
@@ -151,14 +156,6 @@ pub async fn add_feed(
         .clone()
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| feed_url.clone());
-    let favicon = parsed.icon.clone().or_else(|| {
-        parsed
-            .site_url
-            .as_deref()
-            .and_then(|s| Url::parse(s).ok())
-            .and_then(|u| u.host_str().map(String::from))
-            .map(|h| format!("https://www.google.com/s2/favicons?domain={h}&sz=64"))
-    });
 
     // Step 4: persist.
     let conn = state.db.lock().await;
@@ -174,9 +171,6 @@ pub async fn add_feed(
         source_type,
         folder_id,
     )?;
-    if let Some(fav) = &favicon {
-        db::update_feed_meta(&conn, feed_id, None, None, None, Some(fav))?;
-    }
     let dedup = db::setting_flag(&conn, "dedup_enabled", false);
     let rules = db::active_rules(&conn).unwrap_or_default();
     for article in &parsed.articles {
@@ -198,6 +192,9 @@ pub async fn add_feed(
     // regardless of how filter rules pre-set article state.
     let unread = db::count_feed_unread(&conn, feed_id)?;
     drop(conn);
+    // Fork: fetch the new feed's website icon in the background; the list
+    // refetches when it lands (`feed-icons-updated`).
+    worker.kick();
 
     Ok(Feed {
         id: feed_id,
@@ -205,7 +202,7 @@ pub async fn add_feed(
         site_url: parsed.site_url,
         title,
         description: parsed.description,
-        favicon_url: favicon,
+        favicon_url: None,
         folder_id,
         source_type: source_type.as_str().to_string(),
         last_fetched_at,
@@ -676,6 +673,10 @@ pub async fn import_opml(app: AppHandle, content: String) -> AppResult<usize> {
         tx.commit()?;
         added
     };
+    // Fork: look up the imported feeds' website icons.
+    if count > 0 {
+        app.state::<favicons::FaviconWorker>().kick();
+    }
     // Newly imported feeds have no articles yet — kick off a refresh. Pass
     // wait_if_busy so it queues behind any in-flight refresh instead of
     // skipping and leaving the imported feeds empty until the next tick.

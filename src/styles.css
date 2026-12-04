@@ -1067,6 +1067,11 @@ button { font-family: inherit; }
   cursor: pointer;
 }
 .article-feed:hover { text-decoration: underline; }
+.article-feed .sb-feed-avatar {
+  width: 16px; height: 16px;
+  border-radius: 4px;
+  font-size: 9px;
+}
 .article-title {
   font-size: 38px;
   line-height: 1.12;

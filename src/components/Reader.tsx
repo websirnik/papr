@@ -17,6 +17,7 @@ import { reportError, toast } from "../toast";
 import { tagColor } from "../lib/tagColors";
 import type { ArticleDetail } from "../types";
 import Icon from "./Icon";
+import FeedAvatar from "./FeedAvatar";
 import TagPicker from "./TagPicker";
 import ResizeHandle from "./ResizeHandle";
 import HighlightLayer from "./HighlightLayer";
@@ -1077,7 +1078,11 @@ export default function Reader({ onToast }: Props) {
               useUi.getState().select({ kind: "feed", value: a.feedId }, a.feedTitle)
             }
           >
-            <Icon name="rss" size={13} />
+            <FeedAvatar
+              title={a.feedTitle}
+              faviconUrl={feeds.data?.find((f) => f.id === a.feedId)?.faviconUrl}
+              seed={a.feedId}
+            />
             {a.feedTitle}
           </button>
           <h1 className="article-title">{a.title}</h1>

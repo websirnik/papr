@@ -14,6 +14,7 @@ pub mod comments;
 pub mod db;
 pub mod error;
 pub mod extraction;
+pub mod favicon;
 pub mod ingestion;
 pub mod models;
 pub mod opml;

@@ -230,7 +230,10 @@ pub async fn refresh_core(
                     parsed.title.as_deref(),
                     parsed.site_url.as_deref(),
                     parsed.description.as_deref(),
-                    parsed.icon.as_deref(),
+                    // Not the feed's own `<image>`/`<icon>` (usually a large
+                    // channel logo): `favicon_url` belongs to the icon backfill,
+                    // which records the website favicon it stored.
+                    None,
                 );
                 let _ = db::set_feed_fetch_state(
                     &conn,

@@ -10,6 +10,8 @@ pub use papr_core::{ai, db, error, extraction, ingestion, models, opml, sanitize
 
 mod backing;
 mod commands;
+// Fork: website favicons for feeds, stored locally and served over `papr-icon`.
+mod favicons;
 mod notify;
 mod page_view;
 // The tauri-coupled refresh scheduler (progress channels, AppHandle) — built on
@@ -219,6 +221,13 @@ pub fn run() {
             // ── Background refresh scheduler ──────────────────────────
             scheduler::spawn_scheduler(app.handle().clone());
 
+            // ── Feed favicons (fork) ───────────────────────────────────
+            // Backfills every feed's website icon into the database shortly
+            // after launch, on demand when a feed is added, and retries
+            // missing ones weekly. See favicons.rs.
+            app.manage(favicons::FaviconWorker::default());
+            favicons::spawn_worker(app.handle().clone());
+
             // Reflect the current unread count on the Dock badge at launch.
             let badge_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -255,6 +264,11 @@ pub fn run() {
                 let _ = db::set_setting(&conn, "card_image_backfill_v2", "1");
             });
             Ok(())
+        })
+        // Stored feed icons for the main window (favicons.rs). Registered on
+        // the builder: schemes cannot be added once the webview exists.
+        .register_asynchronous_uri_scheme_protocol(favicons::SCHEME, |ctx, request, responder| {
+            favicons::serve(ctx, request, responder)
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_folders,

@@ -247,8 +247,14 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ["counts"] });
       qc.invalidateQueries({ queryKey: ["articles"] });
     });
+    // Fork: the favicon worker stored new icons (favicons.rs) — only the feed
+    // list carries them.
+    const unIcons = listen("feed-icons-updated", () => {
+      qc.invalidateQueries({ queryKey: ["feeds"] });
+    });
     return () => {
       un.then((f) => f());
+      unIcons.then((f) => f());
     };
   }, [qc]);
 

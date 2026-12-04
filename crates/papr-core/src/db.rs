@@ -6,6 +6,7 @@ use crate::models::*;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use rusqlite_migration::{Migrations, M};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -356,8 +357,9 @@ pub fn open(path: &Path) -> AppResult<Connection> {
 /// it knows — so one launch of this build would lock the stock app out of the
 /// library. A nullable column added in place leaves `user_version` alone:
 /// upstream opens the file as before and, since every query names its columns,
-/// simply never sees this one (its inserts leave it NULL, and the reader's
-/// Hacker News fallback still recovers HN links for those rows). Keeping the
+/// simply never sees these (its inserts leave them NULL: the reader's Hacker
+/// News fallback still recovers HN links for those rows, and the icon backfill
+/// picks up feeds upstream added). Keeping the
 /// version slots untouched also means a later upstream v22 still lands cleanly
 /// on top. Idempotent: a no-op once the column exists.
 ///
@@ -368,14 +370,26 @@ pub fn open(path: &Path) -> AppResult<Connection> {
 /// touches a column it doesn't own — an unprefixed `comments_url`, if one ever
 /// appears, is upstream's.
 fn ensure_fork_columns(conn: &Connection) -> AppResult<()> {
-    let has_comments: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('articles') WHERE name = 'fork_comments_url')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_comments {
+    let columns: &[(&str, &str, &str)] = &[
         // The article's discussion page (RSS `<comments>`, Hacker News thread, …).
-        conn.execute_batch("ALTER TABLE articles ADD COLUMN fork_comments_url TEXT;")?;
+        ("articles", "fork_comments_url", "TEXT"),
+        // The feed's favicon, stored so rendering never touches the network
+        // (see `store_feed_icon`): the image bytes, their media type, and when
+        // the icon was last looked up (unix seconds; set on success and on
+        // failure, so a missing icon is retried weekly, not on every launch).
+        ("feeds", "fork_favicon", "BLOB"),
+        ("feeds", "fork_favicon_type", "TEXT"),
+        ("feeds", "fork_favicon_checked_at", "INTEGER"),
+    ];
+    for (table, column, kind) in columns {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            params![table, column],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
+        }
     }
     Ok(())
 }
@@ -726,11 +740,118 @@ pub fn update_feed_meta(
                                ELSE COALESCE(NULLIF(?2, ''), title) END,
             site_url    = COALESCE(NULLIF(?3, ''), site_url),
             description = COALESCE(NULLIF(?4, ''), description),
-            favicon_url = COALESCE(NULLIF(?5, ''), favicon_url)
+            favicon_url = CASE WHEN custom_favicon != 0 THEN favicon_url
+                               ELSE COALESCE(NULLIF(?5, ''), favicon_url) END
          WHERE id = ?1",
         params![id, title, site_url, description, favicon_url],
     )?;
     Ok(())
+}
+
+// ─────────────────────────── feed icons (fork) ───────────────────────────
+
+/// A feed whose icon is missing and due for a lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedIconJob {
+    pub id: i64,
+    pub feed_url: String,
+    pub site_url: Option<String>,
+    /// The user's own icon address when `custom` (fetch exactly that), else
+    /// whatever upstream code last stored (ignored; the site is searched).
+    pub favicon_url: Option<String>,
+    /// `custom_favicon` is set: the user chose this feed's icon, so only that
+    /// address may be fetched and nothing about it may change.
+    pub custom: bool,
+}
+
+/// Feeds with no stored icon that were never looked up, or last looked up at
+/// least `retry_after_secs` before `now` (unix seconds).
+pub fn feeds_needing_icons(
+    conn: &Connection,
+    now: i64,
+    retry_after_secs: i64,
+) -> AppResult<Vec<FeedIconJob>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, feed_url, site_url, favicon_url, custom_favicon FROM feeds
+         WHERE fork_favicon IS NULL
+           AND (fork_favicon_checked_at IS NULL OR fork_favicon_checked_at <= ?1)
+         ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map(params![now - retry_after_secs], |r| {
+            Ok(FeedIconJob {
+                id: r.get(0)?,
+                feed_url: r.get(1)?,
+                site_url: r.get(2)?,
+                favicon_url: r.get(3)?,
+                custom: r.get::<_, i64>(4)? != 0,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Store a feed's icon bytes and record `source_url` as its `favicon_url`.
+///
+/// Never overwrites an icon the user chose: on a `custom_favicon` feed the
+/// row is only touched when `source_url` is that feed's own `favicon_url` (the
+/// app caching the user's icon), and `favicon_url` itself never changes.
+/// Returns whether the row was updated.
+pub fn store_feed_icon(
+    conn: &Connection,
+    id: i64,
+    source_url: &str,
+    mime: &str,
+    bytes: &[u8],
+    now: i64,
+) -> AppResult<bool> {
+    let n = conn.execute(
+        "UPDATE feeds SET
+            fork_favicon = ?3,
+            fork_favicon_type = ?4,
+            fork_favicon_checked_at = ?5,
+            favicon_url = CASE WHEN custom_favicon != 0 THEN favicon_url ELSE ?2 END
+         WHERE id = ?1 AND (custom_favicon = 0 OR favicon_url = ?2)",
+        params![id, source_url, bytes, mime, now],
+    )?;
+    Ok(n > 0)
+}
+
+/// Record a lookup that found no icon, so it is retried later rather than on
+/// every pass.
+pub fn mark_feed_icon_checked(conn: &Connection, id: i64, now: i64) -> AppResult<()> {
+    conn.execute(
+        "UPDATE feeds SET fork_favicon_checked_at = ?2 WHERE id = ?1 AND fork_favicon IS NULL",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// A feed's stored icon as `(media type, bytes)`.
+pub fn feed_icon(conn: &Connection, id: i64) -> AppResult<Option<(String, Vec<u8>)>> {
+    let row = conn
+        .query_row(
+            "SELECT fork_favicon_type, fork_favicon FROM feeds
+             WHERE id = ?1 AND fork_favicon IS NOT NULL",
+            params![id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(mime, bytes)| {
+        (mime.unwrap_or_else(|| "application/octet-stream".to_string()), bytes)
+    }))
+}
+
+/// Every feed with a stored icon, mapped to when it was stored. The app turns
+/// this into a local icon address whose query changes when the icon does.
+pub fn feed_icon_versions(conn: &Connection) -> AppResult<HashMap<i64, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(fork_favicon_checked_at, 0) FROM feeds WHERE fork_favicon IS NOT NULL",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    Ok(rows)
 }
 
 pub fn set_feed_fetch_state(
@@ -2637,6 +2758,12 @@ mod tests {
         conn.execute("INSERT INTO articles(feed_id,guid,title) VALUES(1,'g','T')", []).unwrap();
         let v: Option<String> = conn.query_row("SELECT fork_comments_url FROM articles", [], |r| r.get(0)).unwrap();
         assert_eq!(v, None);
+        let icon: (Option<Vec<u8>>, Option<String>, Option<i64>) = conn
+            .query_row("SELECT fork_favicon, fork_favicon_type, fork_favicon_checked_at FROM feeds", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(icon, (None, None, None));
         // A future upstream migration adding its own `comments_url` lands
         // cleanly on a database this build has opened: the fork's column has a
         // name upstream will never pick, and the fork leaves upstream's alone.
@@ -2644,6 +2771,66 @@ mod tests {
         drop(conn);
         drop(open(&path).unwrap());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn feed_icons_are_stored_retried_weekly_and_served() {
+        let (conn, _) = test_db();
+        let a = insert_feed(&conn, "https://a.example/rss", Some("https://a.example/"), "A", None, SourceType::Rss, None).unwrap();
+        let b = insert_feed(&conn, "https://b.example/rss", None, "B", None, SourceType::Rss, None).unwrap();
+        const WEEK: i64 = 7 * 24 * 3600;
+        let ids = |now| -> Vec<i64> {
+            feeds_needing_icons(&conn, now, WEEK).unwrap().iter().map(|j| j.id).filter(|id| [a, b].contains(id)).collect()
+        };
+        // Never looked up: both are due.
+        assert_eq!(ids(1_000_000), [a, b]);
+
+        assert!(store_feed_icon(&conn, a, "https://a.example/favicon.png", "image/png", b"PNG", 1_000_000).unwrap());
+        mark_feed_icon_checked(&conn, b, 1_000_000).unwrap();
+        // A stored icon is done; a failed lookup waits a week.
+        assert!(ids(1_000_000 + 60).is_empty());
+        assert_eq!(ids(1_000_000 + WEEK), [b]);
+
+        assert_eq!(feed_icon(&conn, a).unwrap(), Some(("image/png".to_string(), b"PNG".to_vec())));
+        assert_eq!(feed_icon(&conn, b).unwrap(), None);
+        assert_eq!(feed_icon_versions(&conn).unwrap(), HashMap::from([(a, 1_000_000)]));
+        let fav: Option<String> = conn.query_row("SELECT favicon_url FROM feeds WHERE id = ?1", [a], |r| r.get(0)).unwrap();
+        assert_eq!(fav.as_deref(), Some("https://a.example/favicon.png"));
+        // `mark_feed_icon_checked` never touches a feed that has its icon.
+        mark_feed_icon_checked(&conn, a, 2_000_000).unwrap();
+        assert_eq!(feed_icon_versions(&conn).unwrap()[&a], 1_000_000);
+    }
+
+    #[test]
+    fn a_custom_icon_is_never_overwritten() {
+        let (conn, _) = test_db();
+        let id = insert_feed(&conn, "https://c.example/rss", Some("https://c.example/"), "C", None, SourceType::Rss, None).unwrap();
+        conn.execute(
+            "UPDATE feeds SET custom_favicon = 1, favicon_url = 'https://me.example/mine.png' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        let fav = || -> Option<String> {
+            conn.query_row("SELECT favicon_url FROM feeds WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+
+        // The job says so, and carries the user's address.
+        let jobs = feeds_needing_icons(&conn, 0, 0).unwrap();
+        let job = jobs.iter().find(|j| j.id == id).unwrap();
+        assert!(job.custom);
+        assert_eq!(job.favicon_url.as_deref(), Some("https://me.example/mine.png"));
+
+        // A discovered site icon cannot land on the row...
+        assert!(!store_feed_icon(&conn, id, "https://c.example/favicon.ico", "image/x-icon", b"ICO", 5).unwrap());
+        assert_eq!(fav().as_deref(), Some("https://me.example/mine.png"));
+        assert_eq!(feed_icon(&conn, id).unwrap(), None);
+        // ...nor can a refresh's feed metadata.
+        update_feed_meta(&conn, id, None, None, None, Some("https://c.example/logo.png")).unwrap();
+        assert_eq!(fav().as_deref(), Some("https://me.example/mine.png"));
+        // Caching the user's own icon is allowed, and leaves the address alone.
+        assert!(store_feed_icon(&conn, id, "https://me.example/mine.png", "image/png", b"MINE", 6).unwrap());
+        assert_eq!(fav().as_deref(), Some("https://me.example/mine.png"));
+        assert_eq!(feed_icon(&conn, id).unwrap(), Some(("image/png".to_string(), b"MINE".to_vec())));
     }
 
     #[test]
